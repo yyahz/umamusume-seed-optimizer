@@ -17,7 +17,7 @@
   <header class="site-header">
     <div class="header-inner">
       <a href="./" class="brand" aria-label="技能灵感检索首页"><span class="brand-symbol" aria-hidden="true">U<span>+</span></span><span><b>闪耀优俊少女</b><small>育成工具 · 技能灵感检索</small></span></a>
-      <div class="header-actions"><span class="server-badge">简中服</span><button class="text-button" id="about-button">数据说明 <span aria-hidden="true">↗</span></button></div>
+      <div class="header-actions"><span class="server-badge">简中服</span></div>
     </div>
   </header>
   <main class="workspace">
@@ -26,20 +26,23 @@
     <div class="workbench" id="workbench" hidden>
       <aside class="filters" aria-label="检索条件">
         <section class="panel filter-panel">
-          <div class="section-heading"><h2><span class="section-mark pink"></span>目标技能</h2></div>
+          <div class="search-row">
           <label for="skill-input" class="sr-only">搜索目标技能</label>
           <div class="skill-search"><span class="search-symbol" aria-hidden="true"></span><input id="skill-input" enterkeyhint="search" placeholder="搜索技能名称…" autocomplete="off" role="combobox" aria-controls="skill-options" aria-expanded="false" aria-autocomplete="list"><button type="button" id="skill-search-button" aria-label="搜索技能">搜索</button></div>
+          <button id="filter-toggle" type="button" aria-expanded="false" aria-controls="filter-fields">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m4 0h11M3 17h11m4 0h3"/><circle cx="8" cy="7" r="2.5"/><circle cx="16" cy="17" r="2.5"/></svg>
+            筛选<span id="filter-count" hidden></span>
+          </button>
           <div id="skill-options" class="skill-options" role="listbox" aria-label="技能搜索建议" hidden></div>
+          </div>
           <p id="skill-feedback" class="sr-only" aria-live="polite"></p>
-        </section>
-        <section class="panel filter-panel secondary-filters" data-expanded="false">
-          <div class="section-heading"><h2><span class="section-mark blue"></span>筛选条件</h2><div class="filter-heading-actions"><button id="reset-filters" class="text-button">重置</button><button id="filter-toggle" class="text-button" aria-expanded="false" aria-controls="filter-fields">展开 <span aria-hidden="true">⌄</span></button></div></div>
-          <div id="filter-fields">
+          <div id="filter-fields" hidden>
+          <div class="section-heading"><h2>筛选条件</h2><button id="reset-filters" type="button" class="text-button">重置</button></div>
           <fieldset><legend>稀有度</legend><div class="rarity-options"><label class="rarity-choice ssr"><input type="checkbox" value="SSR" name="rarity" checked><span>SSR</span></label><label class="rarity-choice sr"><input type="checkbox" value="SR" name="rarity" checked><span>SR</span></label><label class="rarity-choice r"><input type="checkbox" value="R" name="rarity" checked><span>R</span></label></div></fieldset>
           <fieldset><legend>支援类型 <small>可多选</small></legend><div id="type-filters" class="type-options"></div></fieldset>
           </div>
         </section>
-        <div id="tier-switch" role="tablist" aria-label="技能级别" hidden><button type="button" role="tab" data-result-tier="gold" aria-controls="direct-section" aria-selected="true">金技能</button><button type="button" role="tab" data-result-tier="lower" aria-controls="lower-section" aria-selected="false" tabindex="-1">下位白技能</button></div><div class="side-footnote">工具箱简中服归档与 BWIKI 资料增补。<br>未收录不代表无法获得。</div>
+        <div id="tier-switch" role="tablist" aria-label="技能级别" hidden><button type="button" role="tab" data-result-tier="gold" aria-controls="direct-section" aria-selected="true">金技能</button><button type="button" role="tab" data-result-tier="lower" aria-controls="lower-section" aria-selected="false" tabindex="-1">下位白技能</button></div>
       </aside>
       <section class="results-section" aria-labelledby="results-heading">
         <div class="results-toolbar"><div><h2 id="results-heading" tabindex="-1">支援卡 <span id="result-count">0</span></h2><p id="result-summary" role="status"></p></div></div>
@@ -55,6 +58,7 @@
           <p id="lower-empty" class="panel empty-state" hidden>当前筛选条件下，没有仅提供下位白技能的支援卡。</p>
           <nav class="lower-pagination pagination" aria-label="下位白技能支援卡底部分页"><button type="button" data-lower-offset="-1" aria-controls="lower-results">上一页</button><span class="lower-page-label" aria-live="polite"></span><button type="button" data-lower-offset="1" aria-controls="lower-results">下一页</button></nav>
         </section>
+        <button class="source-note text-button" id="about-button" type="button">简中服 · 数据与来源</button>
       </section>
     </div>
   </main>

@@ -55,7 +55,7 @@
       const sourceStart = sourceOffset;
       const sourceEnd = sourceStart + sourceCharacter.length;
       sourceOffset = sourceEnd;
-      const folded = sourceCharacter.normalize("NFKC").toLocaleLowerCase("en-US");
+      const folded = sourceCharacter.normalize("NFKC").toLowerCase();
 
       for (const character of folded) {
         if (!isMeaningfulCharacter(character)) continue;
@@ -156,6 +156,18 @@
 
   function boundedEditDistance(left, right, maximum = 1) {
     if (Math.abs(left.length - right.length) > maximum) return maximum + 1;
+    // At most k edits can delete or replace k of the first k+1 code units.
+    // A completely disjoint prefix can never match, so skip the DP matrix.
+    if (left.length > maximum) {
+      let shared = false;
+      for (let i = 0; i <= maximum; i += 1) {
+        if (right.includes(left[i])) {
+          shared = true;
+          break;
+        }
+      }
+      if (!shared) return maximum + 1;
+    }
     let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
     for (let row = 1; row <= left.length; row += 1) {
       const current = [row];

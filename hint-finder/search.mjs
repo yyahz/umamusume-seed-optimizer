@@ -4,6 +4,7 @@ export const normalize = value => String(value).normalize('NFKC').toLocaleLowerC
 // Circle grades share a hint source; gold/white names are not inferred or merged.
 export const familyName = name => normalize(name).replace(/(?:○\/◎|[○◎])$/u, '');
 const canonicalCache = new WeakMap();
+const NO_GROUPS = [];
 function canonicalIndex(groups) {
   if (!canonicalCache.has(groups)) canonicalCache.set(groups,new Map(groups.flatMap(g=>g.ids.map(id=>[id,g.id]))));
   return canonicalCache.get(groups);
@@ -43,23 +44,54 @@ export function writeState(state) {
   if (state.types.length) p.set('types', state.types.join(','));
   return p.toString();
 }
-export function skillIds(card, source = 'all', groups = []) {
+export function skillIds(card, source = 'all', groups = NO_GROUPS) {
+  if (groups.length === 0 && source === 'all') return new Set([...card.training, ...card.event]);
   const canonical = canonicalIndex(groups);
   return new Set((source === 'training' ? card.training : source === 'event' ? card.event : [...card.training, ...card.event]).map(id=>canonical.get(id) ?? id));
 }
-export function findCards(cards, state, groups = []) {
+// One immutable snapshot per loaded catalog. Counts cover all rarities and types,
+// with a single vote per card even if an event and training grant both grades.
+export function createSkillLookup(cards, groups) {
+  const counts = new Map();
+  for (const card of cards) {
+    for (const id of skillIds(card, 'all', groups)) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  const collator = new Intl.Collator('zh-CN');
+  const ordered = groups.map(group => ({group, key:familyName(group.names[0])}))
+    .sort((a,b) => collator.compare(a.group.name, b.group.name));
   const canonical = canonicalIndex(groups);
-  const selected = [...new Set(state.selected.map(id=>canonical.get(id) ?? id))];
-  const availableFor = card => new Set([...card.training,...card.event].map(id=>canonical.get(id) ?? id));
+  return {
+    count(id) { return counts.get(canonical.get(id) ?? id) ?? 0; },
+    suggest(value) {
+      const query = familyName(value);
+      const matches = [];
+      // Exact matches take precedence even beyond the first 24 partial matches.
+      for (const {group, key} of ordered) {
+        if (key === query) matches.unshift(group);
+        else if (matches.length < 24 && key.includes(query)) matches.push(group);
+      }
+      return matches.slice(0, 24);
+    }
+  };
+}
+export function findCards(cards, state, groups = NO_GROUPS) {
+  const canonical = canonicalIndex(groups);
+  const selected = new Set(state.selected.map(id=>canonical.get(id) ?? id));
+  const matches = id => selected.has(canonical.get(id) ?? id);
+  const scores = new Map();
   return cards.filter(card => {
     if (!state.rarities.includes(card.rarity)) return false;
     if (state.types.length && !state.types.includes(card.type)) return false;
-    const available = availableFor(card);
-    if (!selected.length) return true;
-    return selected.some(id => available.has(id));
+    if (selected.size === 0) return true;
+    if (selected.size === 1) return card.training.some(matches) || card.event.some(matches);
+    // Only multiple distinct lower skills need a match count for sorting.
+    let score = 0;
+    for (const id of skillIds(card,'all',groups)) if (selected.has(id)) score++;
+    if (score) scores.set(card, score);
+    return score > 0;
   }).sort((a, b) => {
-    const matched = c => selected.filter(id => availableFor(c).has(id)).length;
-    return matched(b) - matched(a) || RARITIES.indexOf(a.rarity) - RARITIES.indexOf(b.rarity) || b.id - a.id;
+    const byScore = scores.size ? scores.get(b) - scores.get(a) : 0;
+    return byScore || RARITIES.indexOf(a.rarity) - RARITIES.indexOf(b.rarity) || b.id - a.id;
   });
 }
 export function paginate(items, requestedPage = 1, size = 18) {
@@ -72,7 +104,7 @@ export function paginate(items, requestedPage = 1, size = 18) {
 export function selectSkill(state, id) {
   return {...state, selected:[id], page:1, lowerPage:1};
 }
-export function findCardSections(cards, state, groups = []) {
+export function findCardSections(cards, state, groups = NO_GROUPS) {
   const direct = findCards(cards, state, groups);
   const target = groups.find(g=>g.ids.includes(state.selected[0]));
   if (target?.rarity !== 2) return {target, direct, lower:[], lowerSkills:[]};

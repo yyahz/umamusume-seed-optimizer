@@ -56,6 +56,65 @@ test("keeps candidate cache for five minutes and supports an explicit clear", as
   assert.equal(requestGuard.DEFAULTS.cacheTtlMs, 300_000);
 });
 
+test("one idle cleanup timer expires staggered pages and is cancelled on clear", async (t) => {
+  const clock = fakeClockOptions();
+  const timers = new Set();
+  t.mock.method(globalThis, "setTimeout", (callback, delay) => {
+    const timer = { callback, at: clock.options.now() + delay };
+    timers.add(timer);
+    return timer;
+  });
+  t.mock.method(globalThis, "clearTimeout", timer => timers.delete(timer));
+  function fireAt(time) {
+    assert.equal(timers.size, 1);
+    const [timer] = timers;
+    assert.equal(timer.at, time);
+    timers.delete(timer);
+    clock.advance(time - clock.options.now());
+    timer.callback();
+  }
+
+  const guard = requestGuard.createSearchRequestGuard(clock.options);
+  const operation = async () => ({ code: 0 });
+  await guard.request({ page: 1 }, operation);
+  clock.advance(1_000);
+  await guard.request({ page: 2 }, operation);
+  fireAt(300_000);
+  assert.equal(guard.cacheSize(), 1);
+  fireAt(301_000);
+  assert.equal(guard.cacheSize(), 0);
+  assert.equal(timers.size, 0);
+  await guard.request({ page: 3 }, operation);
+  assert.equal(timers.size, 1);
+  guard.clearCache();
+  assert.equal(timers.size, 0);
+});
+
+test("a new request drops all stale pages even if the browser has delayed the timer", async () => {
+  const clock = fakeClockOptions();
+  const guard = requestGuard.createSearchRequestGuard(clock.options);
+  const operation = async () => ({ code: 0 });
+  await guard.request({ page: 1 }, operation);
+  await guard.request({ page: 2 }, operation);
+  clock.advance(300_000);
+  await guard.request({ page: 3 }, operation);
+  assert.equal(guard.cacheSize(), 1);
+  assert.equal((await guard.request({ page: 1 }, operation)).cached, false);
+});
+
+test("candidate cache holds one full 70-page search and evicts the oldest page first", async () => {
+  const clock = fakeClockOptions();
+  const guard = requestGuard.createSearchRequestGuard(clock.options);
+  const operation = async () => ({ code: 0 });
+  for (let page = 1; page <= 70; ++page) await guard.request({ page }, operation);
+  assert.equal(guard.cacheSize(), 70);
+  assert.equal((await guard.request({ page: 1 }, operation)).cached, true);
+  await guard.request({ page: 71 }, operation);
+  assert.equal(guard.cacheSize(), 70);
+  assert.equal((await guard.request({ page: 2 }, operation)).cached, true);
+  assert.equal((await guard.request({ page: 1 }, operation)).cached, false);
+});
+
 test("retries transient failures with exponential backoff at most twice", async () => {
   const clock = fakeClockOptions({
     minimumIntervalMs: 0,

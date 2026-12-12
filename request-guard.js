@@ -9,6 +9,7 @@
     minimumIntervalMs: 350,
     intervalJitterMs: 150,
     cacheTtlMs: 5 * 60_000,
+    maximumCachedPages: 70, // (12 single factors + default + combined) × 5 pages
     searchCooldownMs: 2_000,
     riskCooldownMs: 60_000,
     maximumRetries: 2,
@@ -50,6 +51,7 @@
     const sleep = options.sleep || wait;
     const random = options.random || Math.random;
     const cache = new Map();
+    let expiryTimer = null;
     let lastRequestAt = null;
     let cooldownUntil = 0;
 
@@ -68,6 +70,28 @@
 
     function clearCache() {
       cache.clear();
+      if (expiryTimer !== null) clearTimeout(expiryTimer);
+      expiryTimer = null;
+    }
+
+    // All pages have the same TTL. Hits do not renew it, so the oldest
+    // insertion is the first to expire. A single timer also cleans up idle tabs.
+    function pruneCache() {
+      const time = now();
+      for (const [key, record] of cache) {
+        if (record.expiresAt <= time || cache.size > settings.maximumCachedPages) {
+          cache.delete(key);
+          continue;
+        }
+        if (expiryTimer === null) {
+          expiryTimer = setTimeout(() => {
+            expiryTimer = null;
+            pruneCache();
+          }, record.expiresAt - time);
+          expiryTimer.unref?.();
+        }
+        break;
+      }
     }
 
     async function pace() {
@@ -80,20 +104,11 @@
       lastRequestAt = now();
     }
 
-    function cached(key) {
-      const record = cache.get(key);
-      if (!record) return null;
-      if (record.expiresAt <= now()) {
-        cache.delete(key);
-        return null;
-      }
-      return record.value;
-    }
-
     async function request(payload, operation) {
       const key = cacheKey(payload);
-      const cachedValue = cached(key);
-      if (cachedValue !== null) return { value: cachedValue, cached: true };
+      pruneCache(); // Timers can be throttled in background tabs.
+      const record = cache.get(key);
+      if (record) return { value: record.value, cached: true };
 
       for (let attempt = 0; attempt <= settings.maximumRetries; attempt += 1) {
         await pace();
@@ -106,7 +121,9 @@
             throw error;
           }
           if (value?.code === 0) {
+            cache.delete(key); // A concurrent response may have inserted this key.
             cache.set(key, { value, expiresAt: now() + settings.cacheTtlMs });
+            pruneCache();
           }
           return { value, cached: false };
         } catch (error) {

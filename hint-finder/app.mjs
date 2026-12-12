@@ -1,4 +1,4 @@
-import { defaultState, readState, writeState, findCards, findCardSections, selectSkill, paginate, skillIds, familyName, groupSkills, TYPES, safeImageUrl } from './search.mjs';
+import { RARITIES, defaultState, readState, writeState, findCardSections, selectSkill, paginate, skillIds, familyName, groupSkills, createSkillLookup, TYPES, safeImageUrl } from './search.mjs';
 
 const $ = selector => document.querySelector(selector);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[c]);
@@ -9,7 +9,18 @@ const groupLabel = id => groupById.get(id)?.name || skills.get(id)?.name || `未
 const normalizeSelection = () => { state.selected = [...new Set(state.selected.map(groupId))].slice(-1); };
 let lastFocus, toastTimeout;
 let resultTier = 'gold', tierSkill = null;
+let lookup, pendingCards;
 const dialog = $('#detail-dialog');
+
+// Build the suggestion table on first use, after the initial card list is shown.
+function skillLookup() {
+  return lookup ??= createSkillLookup(data.cards, groups);
+}
+
+// Image failures don't bubble. Capture once for cards, options and dialogs.
+document.addEventListener('error', event => {
+  if (event.target.tagName === 'IMG') event.target.hidden = true;
+}, true);
 
 function toast(message) {
   $('#toast').textContent = message;
@@ -18,22 +29,28 @@ function toast(message) {
   toastTimeout = setTimeout(() => { $('#toast').hidden = true; }, 3000);
 }
 function openDialog(label, content) {
-  lastFocus = document.activeElement;
+  if (!dialog.open) lastFocus = document.activeElement;
   $('#dialog-label').textContent = label;
   $('#dialog-content').innerHTML = content;
   if (!dialog.open) dialog.showModal();
   $('#close-dialog').focus();
-  bindImageFallbacks(dialog);
 }
-function bindImageFallbacks(root) {
-  root.querySelectorAll('img').forEach(img => {
-    img.addEventListener('error', () => { img.hidden = true; }, { once:true });
-    if (img.complete && !img.naturalWidth) img.hidden = true;
-  });
-}
-function cardHeading(card, inlineSkills = false) {
+function cardHeading(card, previewIds, previewLimit = 3) {
   const image = safeImageUrl(card.image);
-  return `<div class="${inlineSkills ? 'result-card-body' : 'card-heading'}"><div class="portrait"><span aria-hidden="true">${escape(card.character[0])}</span>${image ? `<img src="${escape(image)}" alt="${escape(card.character)}支援卡" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}</div><div class="card-identity"><h3>${escape(card.character)}</h3><p class="card-title">${escape(card.title)}</p><div class="card-badges"><span class="rarity-badge ${card.rarity.toLowerCase()}">${card.rarity}</span><span class="type-badge"><span class="type-dot" style="--type-color:${colors[card.type]}"></span>${card.type}</span></div></div>${inlineSkills ? `<div class="inline-skills skill-pills">${allCardSkills(card).slice(0,3).map(pill).join('')}</div>` : ''}</div>`;
+  const portrait = `<div class="portrait"><span aria-hidden="true">${escape(card.character[0])}</span>${image ? `<img src="${escape(image)}" alt="${escape(card.character)}支援卡" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}</div>`;
+  const identity = `<div class="card-identity">
+    <div class="card-name"><h3>${escape(card.character)}</h3>
+      <div class="card-badges"><span class="rarity-badge ${card.rarity.toLowerCase()}">${card.rarity}</span><span class="type-badge"><span class="type-dot" style="--type-color:${colors[card.type]}"></span>${card.type}</span></div>
+    </div>
+    <p class="card-title">${escape(card.title)}</p>
+  </div>`;
+  if (!previewIds) return `<div class="card-heading">${portrait}${identity}</div>`;
+  return `<div class="result-card-body">${portrait}${identity}
+    <div class="inline-skills skill-pills">${previewIds.slice(0, previewLimit).map(pill).join('')}</div>
+    <div class="card-footer"><span>共 ${previewIds.length} 个技能</span>
+      <button class="text-button" data-card="${card.id}" aria-label="查看${escape(card.name)}详情">查看详情<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
+    </div>
+  </div>`;
 }
 function skillAppearance(skill) {
   return `skill-tone tone-${skill.color || 'unknown'} rarity-${skill.rarity === 2 ? 'gold' : 'normal'}`;
@@ -52,10 +69,16 @@ function allCardSkills(card) {
   const priority = id => state.selected.includes(groupId(id)) ? 2 : lower.some(s=>groupId(s.id)===groupId(id)) ? 1 : 0;
   return [...skillIds(card)].sort((a,b)=>priority(b)-priority(a) || (skills.get(b)?.rarity || 0)-(skills.get(a)?.rarity || 0));
 }
-function renderCard(card) {
-  return `<article class="support-card" style="--card-accent:${colors[card.type]}">${cardHeading(card,true)}<div class="card-footer"><span>共 ${allCardSkills(card).length} 个技能</span><button class="text-button" data-card="${card.id}" aria-label="查看${escape(card.name)}详情">查看详情 <span aria-hidden="true">↗</span></button></div></article>`;
+function renderCards(cards) {
+  // A single result can span the wide panel. CSS reduces this preview in narrow panels.
+  const limit = cards.length === 1 ? 6 : 3;
+  return cards.map(card => `<article class="support-card" style="--card-accent:${colors[card.type]}">${cardHeading(card, allCardSkills(card), limit)}</article>`).join('');
 }
 function syncFilters() {
+  const count = state.types.length + (state.rarities.length !== RARITIES.length ? 1 : 0);
+  $('#filter-count').hidden = !count;
+  $('#filter-count').textContent = count;
+  $('#filter-toggle').setAttribute('aria-label', count ? `筛选，已设置 ${count} 项` : '筛选');
   document.querySelectorAll('[name=rarity]').forEach(i => { i.checked = state.rarities.includes(i.value); });
   document.querySelectorAll('[data-type]').forEach(b => b.setAttribute('aria-pressed', String(state.types.includes(b.dataset.type))));
 }
@@ -73,38 +96,38 @@ function render(reset = true, updateUrl = true) {
   $('#result-count').textContent = cards.length;
   $('#result-summary').textContent = `已收录 ${data.meta.cards} 张支援卡 · ${data.meta.skills} 个技能`;
   $('#active-summary').textContent = `${state.selected.length ? groupLabel(state.selected[0]) : '未限定技能'}${state.types.length ? ` · ${state.types.join(' / ')}` : ''}`;
-  $('#results').innerHTML = pagination.items.map(c=>renderCard(c)).join('');
-  bindImageFallbacks($('#results'));
+  // Invalidate the old hidden page now. Its replacement is only built if visited.
+  $(resultTier === 'lower' ? '#results' : '#lower-results').replaceChildren();
+  pendingCards = {gold:pagination.items, lower:lowerPagination.items};
   const isGold = sections.target?.rarity === 2;
   if (isGold) $('#result-summary').textContent = '金技能 '+cards.length+' 张 · 仅下位白技能 '+sections.lower.length+' 张';
   $('#gold-heading').hidden = !isGold;
-  $('#gold-heading').innerHTML = isGold ? '<h3>可获取目标金技能 · '+escape(sections.target.name)+'</h3><p>'+cards.length+' 张支援卡 · 金技能获取仍取决于实际育成条件</p>' : '';
-  $('#lower-section').hidden = !isGold;
-  $('#lower-description').textContent = isGold ? (sections.lowerSkills.length ? '下位技能：'+[...new Set(sections.lowerSkills.map(s=>familyName(s.name)))].join('、')+'。以下 '+sections.lower.length+' 张卡仅收录下位白技能，不能获取目标金技能「'+sections.target.name+'」（以当前快照为准）。' : '当前资料没有收录此金技能的下位白技能关系。') : '';
-  $('#lower-results').innerHTML = isGold ? lowerPagination.items.map(c=>renderCard(c,'lower')).join('') : '';
-  bindImageFallbacks($('#lower-results'));
+  $('#gold-heading').innerHTML = isGold ? '<h3>可获取金技能 · '+escape(sections.target.name)+'</h3>' : '';
   $('#lower-empty').hidden = sections.lower.length > 0;
-  document.querySelectorAll('.lower-pagination').forEach(nav=>{nav.hidden=!sections.lower.length;nav.querySelector('.lower-page-label').textContent='第 '+lowerPagination.page+' / '+lowerPagination.totalPages+' 页';});
-  document.querySelectorAll('[data-lower-offset]').forEach(b=>{b.disabled=Number(b.dataset.lowerOffset)<0 ? lowerPagination.page===1 : lowerPagination.page===lowerPagination.totalPages;});
+  syncPagination('.lower-pagination', 'lowerOffset', lowerPagination);
   $('#empty-state').hidden = cards.length > 0;
   $('#empty-state h3').textContent = isGold ? '没有找到可获取目标金技能的支援卡' : '没有找到符合条件的支援卡';
-  $('#empty-description').textContent = !state.rarities.length ? '尚未选择稀有度，请至少勾选一种。' : (isGold && sections.lower.length ? '可在下方查看仅提供下位白技能的支援卡，也可放宽稀有度或卡片类型。' : '试试放宽稀有度或卡片类型。当前资料为快照，可能未收录新卡。');
-  document.querySelectorAll('.pagination:not(.lower-pagination)').forEach(nav=>{nav.hidden = cards.length === 0;nav.querySelector('.page-label').textContent = `第 ${pagination.page} / ${pagination.totalPages} 页`;});
-  document.querySelectorAll('[data-page-offset]').forEach(button=>{button.disabled = Number(button.dataset.pageOffset)<0 ? pagination.page===1 : pagination.page===pagination.totalPages;});
-  updateTierView();
-  $('#results-end').textContent = cards.length ? `第 ${pagination.start}–${pagination.end} 张 · 共 ${cards.length} 张支援卡` : '';
-
+  $('#empty-description').textContent = !state.rarities.length ? '尚未选择稀有度，请至少勾选一种。' : (isGold && sections.lower.length ? '切换到「下位白技能」查看其他支援卡，或放宽筛选条件。' : '试试放宽稀有度或卡片类型。当前资料为快照，可能未收录新卡。');
+  syncPagination('.pagination:not(.lower-pagination)', 'pageOffset', pagination);
+  updateTierView(sections);
+  $('#results-end').hidden = !cards.length || isGold;
+  $('#results-end').textContent = pagination.totalPages > 1
+    ? `第 ${pagination.start}–${pagination.end} 张 · 共 ${cards.length} 张支援卡`
+    : `共 ${cards.length} 张支援卡`;
 }
-function updateTierView() {
-  const sections=findCardSections(data.cards,state,groups);
+function syncPagination(selector, offsetKey, {page, totalPages}) {
+  const nav = $(selector);
+  nav.hidden = totalPages <= 1;
+  nav.querySelector('span').textContent = `第 ${page} / ${totalPages} 页`;
+  for (const button of nav.querySelectorAll('button')) {
+    button.disabled = Number(button.dataset[offsetKey]) < 0 ? page === 1 : page === totalPages;
+  }
+}
+function updateTierView(sections) {
   const isGold=sections.target?.rarity===2;
   $('#tier-switch').hidden=!isGold;
-  $('#direct-section').hidden=isGold && resultTier==='lower';
-  $('#lower-section').hidden=!isGold || resultTier!=='lower';
+  showTier(isGold);
   document.querySelectorAll('[data-result-tier]').forEach(button=>{
-    const selected=button.dataset.resultTier===resultTier;
-    button.setAttribute('aria-selected',String(selected));
-    button.tabIndex=selected?0:-1;
     button.textContent=button.dataset.resultTier==='gold'?'金技能（'+sections.direct.length+'）':'下位白技能（'+sections.lower.length+'）';
   });
   if(isGold){
@@ -114,26 +137,29 @@ function updateTierView() {
   }
 }
 function closeSuggestions() {
+  if ($('#skill-options').hidden) return;
   $('#skill-options').hidden = true;
+  $('#skill-options').replaceChildren();
+  suggestions = [];
   $('#skill-input').setAttribute('aria-expanded', 'false');
   $('#skill-input').removeAttribute('aria-activedescendant');
   activeOption = -1;
 }
 function suggest() {
   if (!data) return;
-  const query = familyName($('#skill-input').value);
   activeOption = -1;
   $('#skill-input').removeAttribute('aria-activedescendant');
-  suggestions = groups.filter(s => (!query || s.names.some(name=>familyName(name).includes(query)))).sort((a,b) => Number(familyName(b.names[0]) === query) - Number(familyName(a.names[0]) === query) || a.name.localeCompare(b.name,'zh-CN')).slice(0,24);
-  $('#skill-options').innerHTML = suggestions.length ? suggestions.map(s=>`<button type="button" role="option" aria-selected="false" tabindex="-1" id="option-${s.id}" class="suggestion ${skillAppearance(s)}" data-add="${s.id}"><span class="suggestion-name">${skillIcon(s)}${escape(s.name)}</span><small>${data.cards.filter(c=>skillIds(c,'all',groups).has(s.id)).length} 张卡</small></button>`).join('') : '<div class="suggestion-empty">未找到技能。<br>可试试缩短名称；未收录技能不会自动猜测。</div>';
+  const directory = skillLookup();
+  suggestions = directory.suggest($('#skill-input').value);
+  $('#skill-options').innerHTML = suggestions.length ? suggestions.map(s=>`<button type="button" role="option" aria-selected="false" tabindex="-1" id="option-${s.id}" class="suggestion ${skillAppearance(s)}" data-add="${s.id}"><span class="suggestion-name">${skillIcon(s)}${escape(s.name)}</span><small>${directory.count(s.id)} 张卡</small></button>`).join('') : '<div class="suggestion-empty">未找到技能。<br>可试试缩短名称；未收录技能不会自动猜测。</div>';
   $('#skill-options').hidden = false;
   $('#skill-input').setAttribute('aria-expanded', 'true');
-  bindImageFallbacks($('#skill-options'));
 }
 function addSkill(id) {
   id = groupId(id);
   if (!skills.has(id)) return;
   state = selectSkill(state,id);
+  resultTier = 'gold';
   $('#skill-input').value = '';
   closeSuggestions();
   $('#skill-feedback').textContent = `已检索${skills.get(id).name}`;
@@ -142,8 +168,10 @@ function addSkill(id) {
 function showSkill(id) {
   const skill = skills.get(id);
   if (!skill) return;
-  const total = data.cards.filter(c=>skillIds(c,'all',groups).has(groupId(id))).length;
-  openDialog('技能详情', `<h2 class="skill-detail-name ${skillAppearance(skill)}">${skillIcon(skill)}${escape(skill.name)}</h2><div class="dialog-tags"><span>${skill.rarity === 2 ? '稀有技能' : '普通技能'}</span><span>${escape(skill.scope || '适用范围未收录')}</span>${skill.cost != null ? `<span>基础技能点 ${skill.cost}</span>` : ''}</div><p>${escape(skill.description || '暂无技能描述。')}</p><p>可提供此技能的支援卡：${total} 张</p><p class="event-caveat">同名 ○／◎ 合并查找支援卡；此处保留原始技能名称和效果。检索金技能时，下位白技能支援卡会单独列在下方。</p><button class="primary-button dialog-action" data-add-dialog="${id}" ${state.selected.includes(groupId(id)) ? 'disabled' : ''}>${state.selected.includes(groupId(id)) ? '已加入检索' : '搜索此技能'}</button>`);
+  const total = skillLookup().count(id);
+  // Only BWIKI's line breaks are markup. Keep scope labels like <短距离> as text.
+  const description = (skill.description || '暂无技能描述。').split('<br>').map(escape).join('<br>');
+  openDialog('技能详情', `<h2 class="skill-detail-name ${skillAppearance(skill)}">${skillIcon(skill)}${escape(skill.name)}</h2><div class="dialog-tags"><span>${skill.rarity === 2 ? '稀有技能' : '普通技能'}</span><span>${escape(skill.scope || '适用范围未收录')}</span>${skill.cost != null ? `<span>基础技能点 ${skill.cost}</span>` : ''}</div><p>${description}</p><p>可提供此技能的支援卡：${total} 张</p><p class="event-caveat">搜索时合并同名 ○／◎ 技能。检索金技能后，可切换到「下位白技能」查看其他支援卡。</p><button class="primary-button dialog-action" data-add-dialog="${id}" ${state.selected.includes(groupId(id)) ? 'disabled' : ''}>${state.selected.includes(groupId(id)) ? '已加入检索' : '搜索此技能'}</button>`);
 }
 function showCard(id) {
   const card = data.cards.find(c=>c.id === id);
@@ -153,15 +181,50 @@ function showCard(id) {
   openDialog('支援卡详情', `${cardHeading(card)}<h3>技能 · ${ids.length} 项</h3><div class="skill-pills">${ids.map(pill).join('')}</div><p class="event-caveat">卡片编号 ${card.id} · ${card.source === 'bwiki' ? 'BWIKI 增补' : '工具箱归档'} ${snapshot.slice(0,10)}</p>`);
 }
 function showAbout() {
-  openDialog('数据与来源', `<h2>简中服资料，清楚标注来源。</h2><p>本工具根据目标技能反查支援卡，使用<a class="source-link" href="https://game.bilibili.com/tool/pd" target="_blank" rel="noopener noreferrer">吗哩吗哩工具箱简中服归档资料</a>，并按<a class="source-link" href="https://wiki.biligame.com/umamusume/简中协助卡一览" target="_blank" rel="noopener noreferrer">BWIKI 公开简中资料</a>增补新卡。</p>${data ? `<div class="dialog-tags"><span>${data.meta.cards} 张支援卡</span><span>${data.meta.skills} 个技能</span><span>${data.meta.snapshotAt.slice(0,10)} 快照</span></div>` : ''}<h3>资料范围</h3><p>保留工具箱 2026-08-01 归档的 300 张卡，按 BWIKI 2026-10-05 资料增补 20 张卡；排除 42 张标注未来日期或占位日期的卡。当前目录并非实时全量数据库，“没有找到”只表示本快照中未匹配。卡图从原始图片服务加载，失败时显示角色文字占位。</p><h3>检索方式</h3><p>每次选择新技能会替换上一次检索。金技能结果分为可获取金技能与仅可获取下位白技能两组，各自翻页；同时提供两者的卡只在金技能组显示。上下位关系来自 BWIKI 简中技能资料。</p><h3>技能配色</h3><p>图标类型色与普通／传说底色参考 BWIKI 简中技能速查表。选中标记保留技能原色。</p><h3>设计与致谢</h3><p>功能参考 <a href="https://daftuyda.moe/hints?mode=AND&rar=SSR%2CSR%2CR" target="_blank" rel="noopener noreferrer">UmaTools Hint Finder</a>；色彩、几何背景与马蹄装饰沿用 <a href="https://github.com/yyahz/umamusume-seed-searcher-android" target="_blank" rel="noopener noreferrer">种马搜索器 Android 项目</a>。马蹄素材源自赛马娘官方网站，游戏图片与相关素材版权归原权利人所有。本工具为非官方项目。</p>`);
+  const meta = data?.meta;
+  const range = meta ? `<div class="dialog-tags"><span>${escape(meta.cards)} 张支援卡</span><span>${escape(meta.skills)} 条技能记录</span><span>${escape(meta.availableThrough)} 快照</span></div>
+    <h3>资料范围</h3><p>保留工具箱 ${escape(meta.originalSnapshotAt.slice(0,10))} 归档的 ${escape(meta.originalCards)} 张卡，按 BWIKI 实装时间增补 ${meta.cards - meta.originalCards} 张卡，排除 ${escape(meta.futureCardsExcluded)} 张标注未来日期或占位日期的卡。</p>` : '';
+  openDialog('数据与来源', `<h2>简中服资料，清楚标注来源。</h2><p>本工具根据目标技能反查支援卡，使用<a class="source-link" href="https://game.bilibili.com/tool/pd" target="_blank" rel="noopener noreferrer">吗哩吗哩工具箱简中服归档资料</a>，并按<a class="source-link" href="https://wiki.biligame.com/umamusume/简中协助卡一览" target="_blank" rel="noopener noreferrer">BWIKI 公开简中资料</a>增补新卡。</p>${range}<p>当前目录并非实时全量数据库，“没有找到”只表示本快照中未匹配。卡图从原始图片服务加载，失败时显示角色文字占位。</p><h3>检索方式</h3><p>每次选择新技能会替换上一次检索。金技能结果分为可获取金技能与仅可获取下位白技能两组，各自翻页；同时提供两者的卡只在金技能组显示。上下位关系来自 BWIKI 简中技能资料。</p><h3>技能配色</h3><p>图标类型色与普通／传说底色参考 BWIKI 简中技能速查表。选中标记保留技能原色。</p><h3>设计与致谢</h3><p>功能参考 <a href="https://daftuyda.moe/hints?mode=AND&rar=SSR%2CSR%2CR" target="_blank" rel="noopener noreferrer">UmaTools Hint Finder</a>；色彩、几何背景与马蹄装饰沿用 <a href="https://github.com/yyahz/umamusume-seed-searcher-android" target="_blank" rel="noopener noreferrer">种马搜索器 Android 项目</a>。马蹄素材源自赛马娘官方网站，游戏图片与相关素材版权归原权利人所有。本工具为非官方项目。</p>`);
 }
 
-$('#tier-switch').addEventListener('click',event=>{const button=event.target.closest('[data-result-tier]');if(!button)return;resultTier=button.dataset.resultTier;render(false);});
-$('#tier-switch').addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();resultTier=event.key==='Home'?'gold':event.key==='End'?'lower':resultTier==='gold'?'lower':'gold';render(false);document.querySelector('[data-result-tier="'+resultTier+'"]').focus();});
+function showTier(isGold = true) {
+  const lower = isGold && resultTier === 'lower';
+  const tier = lower ? 'lower' : 'gold';
+  // First visit populates the page. Later switches reuse its DOM and images.
+  if (pendingCards[tier]) {
+    $(lower ? '#lower-results' : '#results').innerHTML = renderCards(pendingCards[tier]);
+    pendingCards[tier] = null;
+  }
+  $('#direct-section').hidden = lower;
+  $('#lower-section').hidden = !lower;
+  for (const button of document.querySelectorAll('[data-result-tier]')) {
+    const selected = button.dataset.resultTier === resultTier;
+    button.setAttribute('aria-selected', String(selected));
+    button.tabIndex = selected ? 0 : -1;
+  }
+}
+$('#tier-switch').addEventListener('click', event => {
+  const button = event.target.closest('[data-result-tier]');
+  if (!button) return;
+  resultTier = button.dataset.resultTier;
+  showTier();
+});
+$('#tier-switch').addEventListener('keydown', event => {
+  if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+  event.preventDefault();
+  resultTier = event.key === 'Home' ? 'gold' : event.key === 'End' ? 'lower' : resultTier === 'gold' ? 'lower' : 'gold';
+  showTier();
+  document.querySelector(`[data-result-tier="${resultTier}"]`).focus();
+});
 $('#about-button').addEventListener('click',showAbout);
 $('#close-dialog').addEventListener('click',()=>dialog.close());
 dialog.addEventListener('click',event=>{ if (event.target === dialog) { const r=dialog.getBoundingClientRect(); if(event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close(); } });
-dialog.addEventListener('close',()=>{ if (lastFocus?.isConnected) lastFocus.focus(); });
+dialog.addEventListener('close', () => {
+  if (dialog.open) return;
+  $('#dialog-content').replaceChildren();
+  if (lastFocus?.isConnected) lastFocus.focus();
+  lastFocus = null;
+});
 $('#dialog-content').addEventListener('click',event=>{
   const add=event.target.closest('[data-add-dialog]');
   if(add){addSkill(Number(add.dataset.addDialog));dialog.close();$('#skill-input').focus();return;}
@@ -176,6 +239,7 @@ async function init() {
     if(data.meta?.server !== 'cn' || !Array.isArray(data.cards) || !Array.isArray(data.skills)) throw new Error('数据格式不正确');
     skills = new Map(data.skills.map(s=>[s.id,s]));
     groups = groupSkills(data.skills);
+    lookup = null;
     groupById = new Map(groups.flatMap(group=>group.ids.map(id=>[id,group])));
     normalizeSelection();
     $('#snapshot-date').textContent = data.meta.snapshotAt.slice(0,10).replaceAll('-','.');
@@ -192,14 +256,16 @@ async function init() {
 }
 $('#skill-search-button').addEventListener('mousedown',event=>event.preventDefault());
 $('#skill-search-button').addEventListener('click',()=>{
-  if(!data)return;
-  const query=familyName($('#skill-input').value);
-  if(!query){$('#skill-input').focus();suggest();return;}
-  suggest();
-  const exact=suggestions.find(s=>familyName(s.name)===query);
-  const chosen=exact || (suggestions.length===1?suggestions[0]:null);
-  if(chosen){addSkill(chosen.id);$('#skill-input').blur();}
-  else {$('#skill-input').focus();suggest();toast('请从候选列表选择具体技能');}
+  if (!data) return;
+  const input = $('#skill-input');
+  const query = familyName(input.value);
+  // A direct search should not create an option list only to discard it.
+  const matches = query ? skillLookup().suggest(input.value) : [];
+  const chosen = matches.find(s=>familyName(s.name)===query) || (matches.length === 1 ? matches[0] : null);
+  if (chosen) { addSkill(chosen.id); input.blur(); return; }
+  if (document.activeElement !== input) input.focus();
+  else if ($('#skill-options').hidden) suggest();
+  if (query) toast('请从候选列表选择具体技能');
 });
 $('#skill-input').addEventListener('input',suggest);
 $('#skill-input').addEventListener('focus',suggest);
@@ -219,7 +285,8 @@ $('#skill-input').addEventListener('keydown',event=>{
   if(event.key === 'Enter') {
     event.preventDefault();
     if($('#skill-options').hidden) suggest();
-    const exact = suggestions.find(s=>familyName(s.name)===familyName($('#skill-input').value));
+    const query = familyName($('#skill-input').value);
+    const exact = suggestions.find(s=>familyName(s.name)===query);
     const chosen = activeOption >= 0 ? suggestions[activeOption] : exact || (suggestions.length === 1 ? suggestions[0] : null);
     if(chosen)addSkill(chosen.id);
     else $('#skill-feedback').textContent='请从候选列表选择准确的技能名称。';
@@ -234,7 +301,11 @@ $('#skill-input').addEventListener('blur',closeSuggestions);
 document.querySelectorAll('[name=rarity]').forEach(i=>i.addEventListener('change',()=>{state.rarities=[...document.querySelectorAll('[name=rarity]:checked')].map(i=>i.value);render();}));
 $('#type-filters').addEventListener('click',event=>{const b=event.target.closest('[data-type]');if(!b)return;const type=b.dataset.type;state.types=state.types.includes(type)?state.types.filter(t=>t!==type):[...state.types,type];render();});
 $('#reset-filters').addEventListener('click',()=>{state={...defaultState(),selected:state.selected};render();});
-$('#filter-toggle').addEventListener('click',()=>{const expanded=$('#filter-toggle').getAttribute('aria-expanded')!=='true';$('#filter-toggle').setAttribute('aria-expanded',String(expanded));$('.secondary-filters').dataset.expanded=String(expanded);$('#filter-toggle').innerHTML=expanded?'收起 <span aria-hidden="true">⌃</span>':'展开 <span aria-hidden="true">⌄</span>';});
+$('#filter-toggle').addEventListener('click', () => {
+  const fields = $('#filter-fields');
+  fields.hidden = !fields.hidden;
+  $('#filter-toggle').setAttribute('aria-expanded', String(!fields.hidden));
+});
 document.querySelector('.results-section').addEventListener('click',event=>{const skill=event.target.closest('[data-skill]');if(skill){showSkill(Number(skill.dataset.skill));return;}const card=event.target.closest('[data-card]');if(card)showCard(Number(card.dataset.card));});
 $('#empty-action').addEventListener('click',()=>{state=defaultState();render();});
 document.querySelectorAll('[data-page-offset]').forEach(button=>button.addEventListener('click',()=>{state.page+=Number(button.dataset.pageOffset);render(false);($('#gold-heading').hidden ? $('#results') : $('#gold-heading')).scrollIntoView({block:'start'});}));

@@ -43,9 +43,9 @@ test('BWIKI supplement preserves verified archive cards and excludes forecast ca
  assert.equal(original.length,300);
  assert.equal(createHash('sha256').update(JSON.stringify(original)).digest('hex'),'577e82ddce03aa97949f7b13f5b26f86650dd870811c73e78adad5ff9598c189');
  const cutoff=Date.parse(data.meta.availableThrough+'T23:59:59+08:00');
- assert.ok(cutoff>=Date.parse('2026-11-20T23:59:59+08:00'));
+ assert.ok(cutoff>=Date.parse('2026-12-09T12:00:00+08:00'));
  const supplemental=data.cards.filter(card=>card.source==='bwiki');
- assert.ok(supplemental.length>=41);
+ assert.ok(supplemental.length>=48);
  assert.ok(supplemental.every(card=>Date.parse(card.availableAt)<=cutoff));
  const ids=new Set(data.skills.map(skill=>skill.id));
  assert.ok(data.cards.every(card=>[...card.training,...card.event].every(id=>ids.has(id))));
@@ -102,6 +102,46 @@ test('冬日寒风 finds the new 目白拉莫娜 card and both grades of the low
  assert.deepEqual(sections.lowerSkills.map(skill=>skill.name),['冬季优俊少女◎','冬季优俊少女○']);
  assert.ok(sections.lower.length>0);
  assert.ok(sections.lower.every(card=>!sections.direct.some(direct=>direct.id===card.id)));
+});
+test('December R and SR cards can be filtered by their training and event skills',()=>{
+ for(const [id,rarity,training,event] of [
+  [10090,'R','拂去沙土','人气股'],
+  [10102,'R','英里弯道','心情雀跃'],
+  [20072,'SR','一鼓作气','后追弯道']
+ ]) {
+  for(const [source,name] of [['training',training],['event',event]]) {
+   const skill=groups.find(s=>s.name===name);
+   const state=selectSkill({...defaultState(),rarities:[rarity]},skill.id);
+   const card=findCards(data.cards,state,groups).find(c=>c.id===id);
+   assert.ok(card?.[source].some(skillId=>skill.ids.includes(skillId)),`${id} ${name}`);
+  }
+ }
+});
+test('December SSR cards supply five gold skills and stay out of their lower-only results',()=>{
+ for(const [id,name,lowerNames,whiteOnlyId] of [
+  [30182,'互动＆回应',['两手准备'],10090],
+  [30183,'最高档位',['锐利脚步']],
+  [30184,'火箭起步',['急速起步']],
+  [30184,'紫电圆刃',['短距离弯道◎','短距离弯道○'],10018],
+  [30185,'换挡',['变速']]
+ ]) {
+  const gold=groups.find(skill=>skill.name===name);
+  assert.equal(gold?.rarity,2,name);
+  const {direct,lower,lowerSkills}=findCardSections(data.cards,selectSkill(defaultState(),gold.id),groups);
+  assert.ok(direct.some(card=>card.id===id && card.rarity==='SSR'),name);
+  assert.deepEqual(lowerSkills.map(skill=>skill.name),lowerNames,name);
+  assert.ok(lower.every(card=>card.id!==id),name);
+  if(whiteOnlyId) assert.ok(lower.some(card=>card.id===whiteOnlyId),name);
+ }
+});
+test('both grades of 短距离弯道 find the new and earlier 樱花进王 cards as one skill',()=>{
+ const curve=groups.find(skill=>skill.name==='短距离弯道');
+ assert.deepEqual(new Set(curve.names),new Set(['短距离弯道◎','短距离弯道○']));
+ for(const id of curve.ids) {
+  const cards=findCards(data.cards,selectSkill(defaultState(),id),groups);
+  assert.ok(cards.some(card=>card.id===30184));
+  assert.ok(cards.some(card=>card.id===10018));
+ }
 });
 test('images permit only HTTPS on the original service and exact BWIKI image host',()=>{
  assert.ok(safeImageUrl('https://i0.hdslb.com/image.png'));
