@@ -4,6 +4,15 @@ import { pathToFileURL } from 'node:url';
 import { parseTable } from './build-gold-skill-map.mjs';
 import { parseCardIndex, parseCardSkillBadges, parseSkillRows, plainText } from './bwiki-source.mjs';
 
+// These R friends share outing text with SSR cards. Their own skill lists
+// are empty on BWIKI. Use the R-specific event rewards only while empty.
+const friendEvents = new Map([
+  [10094, {name:'[URA员工]佐岳鸣', skills:[201641,200362,202722],
+    sources:['https://gamewith.jp/uma-musume/article/show/414258','https://gametora.com/ja/umamusume/supports/10094-mei-satake']}],
+  [10104, {name:'[制作人]都留岐凉花', skills:[200282,200512,202802],
+    sources:['https://gamewith.jp/uma-musume/article/show/437877','https://gamerch.com/umamusume/1046277']}]
+]);
+
 export function releasedCards(rows, asOf) {
   const cutoff = Date.parse(`${asOf}T23:59:59+08:00`) / 1000;
   if (!Number.isFinite(cutoff)) throw new Error('Invalid catalog date');
@@ -39,7 +48,7 @@ export async function buildCatalog(directory, asOf, previous) {
   const colors = parseSkillRows(colorParts.join(''), Number(colorPage.match(/data-total="(\d+)"/)?.[1]) || undefined);
   const oldSkills = new Map(previous.skills.map(skill => [skill.id, skill]));
   const iconUrls = new Map(previous.skills.map(skill => [skillById.get(skill.id)?.icon_id, skill.icon]));
-  const used = new Set(), cards = [], revisions = [], changed = [], unknownSkills = [];
+  const used = new Set(), cards = [], revisions = [], changed = [], unknownSkills = [], eventSupplements = [];
   for (const row of available.sort((a, b) => Number(a.id) - Number(b.id))) {
     const id = Number(row.id), reference = indexById.get(id);
     const page = JSON.parse(await input(`pages/${id}.json`)).parse;
@@ -67,6 +76,15 @@ export async function buildCatalog(directory, asOf, previous) {
     const rarity = ({'1':'R','2':'SR','3':'SSR'})[row.rarity];
     if (!type || !rarity) throw new Error(`Unknown BWIKI card type: ${id}`);
     const old = previous.cards.find(card => card.id === id);
+    const supplement = friendEvents.get(id);
+    if (supplement && !event.length && (!old || old.source === 'bwiki')) {
+      if (name !== supplement.name || rarity !== 'R' || type !== '友人' ||
+          supplement.skills.some(skillId => skillById.get(skillId)?.rarity !== '1')) {
+        throw new Error(`Review R friend event skills: ${id}`);
+      }
+      event.push(...supplement.skills);
+      eventSupplements.push({id, ...supplement});
+    }
     if (old && JSON.stringify([...old.training, ...old.event].sort()) !== JSON.stringify([...training, ...event].sort())) changed.push(id);
     // An empty/contradictory wiki field must not erase previously verified API hints.
     const card = old && old.source !== 'bwiki' ? {...old} : { id, name, character:match[2], title:match[1], rarity, type, image:reference.image,
@@ -96,7 +114,8 @@ export async function buildCatalog(directory, asOf, previous) {
   }
   // Preserve existing deep links even if a skill is not currently offered by any card.
   for (const id of new Set([...used, ...oldSkills.keys()])) addSkill(id);
-  const hash = createHash('sha256').update([...texts,...colorParts].join('\n')).update(JSON.stringify(revisions)).digest('hex');
+  const hash = createHash('sha256').update([...texts,...colorParts].join('\n')).update(JSON.stringify(revisions))
+    .update(JSON.stringify(eventSupplements)).digest('hex');
   const dataset = {meta:{ server:'cn', source:'吗哩吗哩工具箱归档 + BWIKI 简中服增补', sourceUrl:'https://wiki.biligame.com/umamusume/简中协助卡一览',
     snapshotAt:new Date().toISOString(), sourceDataset:'mari_archive_bwiki_supplement_cn', sourceContentHash:hash,
     originalSnapshotAt:previous.meta.originalSnapshotAt || previous.meta.snapshotAt,
@@ -109,7 +128,7 @@ export async function buildCatalog(directory, asOf, previous) {
     cards, skills:[...outputSkills.values()].sort((a,b)=>a.id-b.id) };
   return { dataset, report:{asOf, previousCards:previous.cards.length, cards:cards.length, skills:outputSkills.size,
     added:cards.filter(card=>!previous.cards.some(old=>old.id===card.id)).map(card=>({id:card.id,name:card.name})),
-    retainedExistingCards:true, wikiDisagreements:changed, futureCardsExcluded:index.length-cards.length, unknownSkills, contentHash:hash, revisions} };
+    retainedExistingCards:true, wikiDisagreements:changed, futureCardsExcluded:index.length-cards.length, unknownSkills, eventSupplements, contentHash:hash, revisions} };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

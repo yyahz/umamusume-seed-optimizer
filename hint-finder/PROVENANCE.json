@@ -2,16 +2,20 @@
   "source": "hint-finder/dist",
   "revision": "f3496c3919e973a8d7f5a4f253e33b3b14ca9b06",
   "adaptation": "Relative packaged URLs, desktop.css, embedded.js; desktop extension tab integration",
-  "dataSnapshot": "2026-12-12T08:04:15.054Z",
+  "dataSnapshot": "2026-12-25T13:24:28.265Z",
   "integrationSource": "yyahz/umamusume-seed-searcher-android v0.1.52",
   "dataRefresh": {
-    "asOf": "2026-12-12",
+    "asOf": "2026-12-25",
     "originalCards": 300,
     "originalSnapshot": "2026-08-01T21:03:26+08:00",
     "supplementalSource": "https://wiki.biligame.com/umamusume/简中协助卡一览",
-    "supplementalCards": 48,
-    "skills": 360,
-    "futureCardsExcluded": 14,
-    "contentHash": "4b559393bf85bce7a51cedd26d21bfe3835981f5839201c9ae78683f1b63c900"
+    "supplementalCards": 56,
+    "skills": 362,
+    "futureCardsExcluded": 6,
+    "contentHash": "ca8ef7cb3e1920c98ccbfa5b3878c06e3f169d0158dc9a90f44875fc25d11174",
+    "eventSupplements": [
+      10094,
+      10104
+    ]
   }
 }

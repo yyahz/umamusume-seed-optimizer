@@ -148,3 +148,40 @@ test('images permit only HTTPS on the original service and exact BWIKI image hos
  assert.ok(safeImageUrl('https://patchwiki.biligame.com/images/card.png'));
  for(const url of ['http://patchwiki.biligame.com/card.png','https://patchwiki.biligame.com.evil.example/card.png','https://evil.patchwiki.biligame.com/card.png','https://user:pass@patchwiki.biligame.com/card.png','javascript:alert(1)','file:///private.png'])assert.equal(safeImageUrl(url),'');
 });
+test('anniversary cards appear in the right rarity and skill filters',()=>{
+ for(const [id,rarity,skill] of [
+  [10103,'R','倾尽全力的步伐'],[10104,'R','最后冲刺'],[10113,'R','下坡能手'],
+  [20073,'SR','紧追不放'],[20074,'SR','迈向胜利'],
+  [30186,'SSR','兴奋起来了！'],[30187,'SSR','神速'],[30188,'SSR','抢占先机']
+ ]) {
+  const target=groups.find(s=>s.name===skill);
+  const state=selectSkill({...defaultState(),rarities:[rarity]},target.id);
+  const card=findCardSections(data.cards,state,groups).direct.find(c=>c.id===id);
+  assert.ok(card,skill);
+  assert.equal(card.availableAt,'2026-12-23T04:00:00.000Z');
+  assert.ok(safeImageUrl(card.image));
+ }
+ const step=groups.find(s=>s.name==='倾尽全力的步伐');
+ assert.equal(step.color,'yellow');
+ assert.equal(step.rarity,1);
+ assert.ok(safeImageUrl(step.icon));
+ const result=findCards(data.cards,selectSkill(defaultState(),step.id),groups);
+ for(const id of [10103,30187]) assert.ok(result.some(c=>c.id===id));
+});
+test('R friends supply only white skills even when outing descriptions mention SSR gold',()=>{
+ for(const [id,goldName,whiteName,expected] of [
+  [10104,'抢占先机','初期能手',['对抗意识','最后冲刺','初期能手']],
+  [10094,'永不言弃','坚定之心',['孤狼','直线能手','坚定之心']]
+ ]) {
+  const gold=groups.find(s=>s.name===goldName);
+  assert.equal(gold.rarity,2);
+  assert.ok(safeImageUrl(gold.icon));
+  const sections=findCardSections(data.cards,selectSkill(defaultState(),gold.id),groups);
+  assert.deepEqual(sections.lowerSkills.map(s=>s.name),[whiteName]);
+  assert.ok(sections.lower.some(c=>c.id===id));
+  assert.ok(sections.direct.every(c=>c.id!==id));
+  const friend=data.cards.find(c=>c.id===id);
+  assert.deepEqual(new Set(friend.event.map(n=>groups.find(g=>g.ids.includes(n)).name)),new Set(expected));
+  assert.ok(friend.event.every(n=>data.skills.find(s=>s.id===n).rarity===1));
+ }
+});
