@@ -1,5 +1,7 @@
 # 闪耀优俊少女 · 种马搜索器
 
+许可证 · [MIT + NO CLAUDE（MITNC-1.0）](./LICENSE)
+
 一个嵌入“吗哩吗哩工具箱”的 Chrome / Edge / 360 浏览器 Manifest V3 扩展，用角色、因子星级和优先级筛选好友种马，并按综合匹配度排序。
 
 仓库同时包含一个 [Android 轻量验证工程](./android-app/README.md)，用于在手机 WebView 中完成官方登录并复用同一套搜索逻辑。登录有效后 App 会从独立加载页直接进入全屏搜索器，不展示底层吗哩吗哩工具箱。当前 Android 工程属于测试版本，不替代已经发布的桌面浏览器扩展。
@@ -142,7 +144,7 @@
 
 搜索深度按每个查询组计算：2 / 3 / 4 / 5 页分别最多读取 40 / 60 / 80 / 100 位候选，默认 2 页；旧的 1 页设置会自动调整为 2 页。接口没有下一页时会提前停止。“查询组”包括默认推荐池、高优先组合以及最多 12 个单因子查询；不同组返回的重复玩家会按 ID 合并。页数越多通常覆盖更广，同时会增加请求量和等待时间；串行请求、缓存和访问保护仍然生效。
 
-界面第三方素材的来源和权利范围见 [第三方素材说明](./THIRD_PARTY_NOTICES.md)，不纳入本项目代码的 MIT 授权。
+第三方素材不在本项目的授权范围内，来源和权利声明见[第三方素材说明](./THIRD_PARTY_NOTICES.md)。
 
 ## 智能识别攻略文本
 
@@ -279,4 +281,6 @@ node --test tests/*.test.cjs tests/*.test.mjs
 
 ## 许可证
 
-本项目以 [MIT License](./LICENSE) 开源。
+本仓库中由 yyahz 原创的代码和文档采用 [MIT + NO CLAUDE（MITNC-1.0）](./LICENSE)。第 2 条将 Anthropic、其关联方及代表其行事的人员等排除在授权范围外。根据第 2(c) 条，独立用户仍可为与 Anthropic 无关的自身目的选择工具，包括 Claude。Anthropic 不因此获得保留这些内容或将其用于模型训练、评估等用途的权利。
+
+本仓库公开源码。由于许可限制特定主体，MITNC-1.0 不符合 [OSI 开源定义第 5 条](https://opensource.org/osd)。此前按 MIT 许可发布的副本（包括 [v0.19.5](https://github.com/yyahz/umamusume-seed-optimizer/blob/v0.19.5/LICENSE)）继续适用原许可。第三方数据与素材的权利归属见[第三方素材说明](./THIRD_PARTY_NOTICES.md)。
