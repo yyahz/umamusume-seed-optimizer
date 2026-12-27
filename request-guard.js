@@ -9,7 +9,8 @@
     minimumIntervalMs: 350,
     intervalJitterMs: 150,
     cacheTtlMs: 5 * 60_000,
-    maximumCachedPages: 70, // (12 single factors + default + combined) × 5 pages
+    resumeWindowMs: 60_000,
+    maximumCachedPages: 267, // 14 × 15 ordinary pages + 45 quality + 12 conditional
     searchCooldownMs: 2_000,
     riskCooldownMs: 60_000,
     maximumRetries: 2,
@@ -51,6 +52,8 @@
     const sleep = options.sleep || wait;
     const random = options.random || Math.random;
     const cache = new Map();
+    let batch = null;
+    let generation = 0;
     let expiryTimer = null;
     let lastRequestAt = null;
     let cooldownUntil = 0;
@@ -69,49 +72,104 @@
     }
 
     function clearCache() {
+      generation++;
+      batch = null;
       cache.clear();
+      cancelExpiry();
+    }
+
+    function cancelExpiry() {
       if (expiryTimer !== null) clearTimeout(expiryTimer);
       expiryTimer = null;
     }
 
-    // All pages have the same TTL. Hits do not renew it, so the oldest
-    // insertion is the first to expire. A single timer also cleans up idle tabs.
+    // Eviction order and expiry order can differ. Freeze eligibility at
+    // search start, then drop expired entries before applying capacity.
     function pruneCache() {
       const time = now();
+      cancelExpiry();
       for (const [key, record] of cache) {
-        if (record.expiresAt <= time || cache.size > settings.maximumCachedPages) {
-          cache.delete(key);
-          continue;
-        }
-        if (expiryTimer === null) {
-          expiryTimer = setTimeout(() => {
-            expiryTimer = null;
-            pruneCache();
-          }, record.expiresAt - time);
-          expiryTimer.unref?.();
-        }
-        break;
+        if (record.expiresAt <= time) cache.delete(key);
+      }
+      while (cache.size > settings.maximumCachedPages && cache.size) cache.delete(cache.keys().next().value);
+      if (!batch && cache.size) {
+        let next = Infinity;
+        for (const record of cache.values()) next = Math.min(next, record.expiresAt);
+        expiryTimer = setTimeout(pruneCache, next - time);
+        expiryTimer.unref?.();
       }
     }
 
-    async function pace() {
+    // One serial search reads the pages valid at its start. New responses
+    // cannot evict pages the planner has yet to visit. No payload is copied.
+    function beginBatch() {
+      if (batch) throw new Error("候选搜索尚未结束");
+      batch = new Map();
+      pruneCache();
+    }
+
+    function remember(key, record) {
+      const target = batch || cache;
+      target.delete(key);
+      target.set(key, record);
+      if (!batch) pruneCache();
+      else if (batch.size > settings.maximumCachedPages) batch.delete(batch.keys().next().value);
+    }
+
+    function endBatch() {
+      if (!batch) return;
+      const resumeUntil = now() + settings.resumeWindowMs;
+      for (const [key, record] of batch) {
+        // Reusing a page changes its eviction priority, never its lifetime.
+        if (cache.get(key) !== record) {
+          record.expiresAt = Math.min(record.fetchedAt + 2 * settings.cacheTtlMs,
+            Math.max(record.expiresAt, resumeUntil));
+        }
+        cache.delete(key);
+        cache.set(key, record);
+      }
+      batch = null;
+      pruneCache();
+    }
+
+    async function delay(ms, signal) {
+      if (!signal) return sleep(ms);
+      signal.throwIfAborted();
+      let abort;
+      try {
+        await Promise.race([sleep(ms), new Promise((_, reject) => {
+          abort = () => reject(signal.reason);
+          signal.addEventListener("abort", abort, { once: true });
+        })]);
+      } finally {
+        signal.removeEventListener("abort", abort);
+      }
+    }
+
+    async function pace(signal) {
       if (lastRequestAt !== null) {
         const targetGap = settings.minimumIntervalMs
           + Math.floor(random() * (settings.intervalJitterMs + 1));
         const remaining = lastRequestAt + targetGap - now();
-        if (remaining > 0) await sleep(remaining);
+        if (remaining > 0) await delay(remaining, signal);
       }
       lastRequestAt = now();
     }
 
-    async function request(payload, operation) {
+    async function request(payload, operation, signal) {
+      signal?.throwIfAborted();
       const key = cacheKey(payload);
-      pruneCache(); // Timers can be throttled in background tabs.
-      const record = cache.get(key);
-      if (record) return { value: record.value, cached: true };
+      const version = generation;
+      if (!batch) pruneCache(); // Timers can be throttled in background tabs.
+      const record = batch?.get(key) || cache.get(key);
+      if (record) {
+        if (batch) remember(key, record);
+        return { value: record.value, cached: true, fetchedAt: record.fetchedAt };
+      }
 
       for (let attempt = 0; attempt <= settings.maximumRetries; attempt += 1) {
-        await pace();
+        await pace(signal);
+        signal?.throwIfAborted();
         try {
           const value = await operation();
           if (isRiskResponse(value)) {
@@ -120,12 +178,11 @@
             error.riskControl = true;
             throw error;
           }
-          if (value?.code === 0) {
-            cache.delete(key); // A concurrent response may have inserted this key.
-            cache.set(key, { value, expiresAt: now() + settings.cacheTtlMs });
-            pruneCache();
+          const fetchedAt = now();
+          if (value?.code === 0 && version === generation) {
+            remember(key, { value, fetchedAt, expiresAt: fetchedAt + settings.cacheTtlMs });
           }
-          return { value, cached: false };
+          return { value, cached: false, fetchedAt };
         } catch (error) {
           if (isRiskResponse(error)) {
             extendCooldown(settings.riskCooldownMs);
@@ -135,7 +192,7 @@
           if (attempt >= settings.maximumRetries || !isTransientError(error)) throw error;
           const backoff = settings.retryBaseMs * (2 ** attempt)
             + Math.floor(random() * settings.intervalJitterMs);
-          await sleep(backoff);
+          await delay(backoff, signal);
         }
       }
       throw new Error("候选请求重试次数已用尽。");
@@ -143,6 +200,8 @@
 
     return {
       settings: { ...settings },
+      beginBatch,
+      endBatch,
       request,
       finishSearch,
       clearCache,

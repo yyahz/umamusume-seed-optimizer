@@ -41,41 +41,24 @@ test("result cards keep names, star values, and the copy action compact", () => 
   assert.match(contentSource, /\.copy-button\s*\{[^}]*white-space:nowrap/);
 });
 
+test("required factors use a distinct gold label and a red warning for both kinds of unmet requirements", () => {
+  assert.match(contentSource, /\.required-tag\s*\{[^}]*background:#ffcb4b; color:#512e00;[^}]*white-space:nowrap/);
+  assert.match(contentSource, /\.required-factor:is\(\.shortfall,\.missing-chip\) \.required-tag\s*\{[^}]*background:#bd3446; color:white/);
+  assert.match(contentSource, /\.required-name\s*\{[^}]*min-width:0/);
+  assert.match(contentSource, /\.factor-chip-list \.required-factor\s*\{[^}]*max-width:100%/);
+});
+
 test("result cards show the body and both parent portraits from the search response", () => {
   assert.match(contentSource, /const parentImages = \[hero\.icon_url_f \|\| "", hero\.icon_url_m \|\| ""\]/);
   assert.match(contentSource, /class="hero-family"/);
   assert.match(contentSource, /class="parent-images"/);
   assert.match(contentSource, /class="parent-image"/);
-  assert.match(contentSource, /\.hero-family\s*\{[^}]*grid-template-columns:80px 42px/);
-  assert.match(contentSource, /\.parent-images\s*\{[^}]*grid-template-rows:repeat\(2,42px\)/);
-});
-
-test("result cards append all unrequested factors without duplicates", () => {
-  assert.match(contentSource, /summarizeCandidateFactors\(item\.candidate\)/);
-  assert.match(contentSource, /requestedKeys\.has\(ranking\.factorKey\(factor\.type, factor\.num\)\)/);
-  assert.match(contentSource, /title="该种马的\$\{factorMeta\.name\}"/);
-  assert.equal(contentSource.includes("item.matches.slice(0, 10)"), false);
-});
-
-test("result cards place every blue and red factor before selected green and white factors", () => {
-  assert.match(contentSource, /match\.colorId === "blue" \|\| match\.colorId === "red"/);
-  assert.match(contentSource, /factor\.colorId === "blue" \|\| factor\.colorId === "red"/);
-  assert.match(contentSource, /const primary = \[\.\.\.requestedBlueRed, \.\.\.unrequestedBlueRed, \.\.\.requestedOther\]/);
-  assert.match(contentSource, /<b>蓝红及筛选因子<\/b><span>\$\{primary\.length\} 项，置顶展示<\/span>/);
-  assert.match(contentSource, /const typeOrder = new Map\(\[1, 2, 3, 4, 5, 6\]/);
-});
-
-test("result cards combine blue-red and selected factors before every remaining factor", () => {
-  assert.match(contentSource, /class="result-factor-group primary-factors"/);
-  assert.match(contentSource, /<b>该种马其他因子<\/b><span>\$\{additional\.length\} 项，全部展示<\/span>/);
-  assert.match(contentSource, /ranking\.summarizeCandidateFactors\(item\.candidate\)/);
-  assert.match(contentSource, /class="match-chip selected-factor/);
-  assert.match(contentSource, /class="match-chip other-factor"/);
-  assert.equal(contentSource.includes("展开其他因子"), false);
+  assert.match(contentSource, /\.hero-family\s*\{[^}]*grid-template-columns:64px 32px/);
+  assert.match(contentSource, /\.parent-images\s*\{[^}]*grid-template-rows:repeat\(2,32px\)/);
 });
 
 test("selected factors can be reset in one click and restored", () => {
-  assert.match(contentSource, /id="reset-factors"[^>]*>重置因子<\/button>/);
+  assert.match(contentSource, /id="reset-factors"[^>]*>\$\{ICONS\.reset\}重置因子<\/button>/);
   assert.match(contentSource, /function resetSelectedFactors\(\)/);
   assert.match(contentSource, /state\.selected\.clear\(\)/);
   assert.match(contentSource, /撤销本次重置/);
@@ -86,22 +69,24 @@ test("selected factors can be reset in one click and restored", () => {
 test("all factor colors expose required after high, medium, and low", () => {
   assert.match(contentSource, /const tiers = \[1, 2, 3, ranking\.REQUIRED_TIER\]/);
   assert.match(contentSource, /const tierOptions = \[1, 2, 3, ranking\.REQUIRED_TIER\]/);
-  assert.match(contentSource, /value === ranking\.REQUIRED_TIER \? "必需" : \["高", "中", "低"\]\[value - 1\]/);
-  assert.match(contentSource, /必须双门槛达标/);
+  assert.match(contentSource, /tier === ranking\.REQUIRED_TIER \? "必需" : \["高", "中", "低"\]\[tier - 1\]/);
+  assert.match(contentSource, /tierLabel\(value\)/);
+  assert.match(contentSource, /未达双门槛时不算合格/);
   assert.match(contentSource, /必需达标/);
   assert.match(contentSource, /四类因子均可设为“必需”/);
 });
 
-test("selected factor cards include a direct remove action", () => {
+test("the selected factor editor includes a direct remove action", () => {
   assert.match(contentSource, /data-remove-factor="\$\{escapeHtml\(key\)\}"/);
-  assert.match(contentSource, /shadow\.querySelectorAll\("\[data-remove-factor\]"\)/);
-  assert.match(contentSource, /state\.selected\.delete\(key\)/);
+  assert.match(contentSource, /container\.addEventListener\("click"/);
+  assert.match(contentSource, /state\.selected\.delete\(removeFactor\)/);
   assert.match(contentSource, /aria-label="删除\$\{escapeHtml\(item\.name\)\}"/);
 });
 
 test("self star selectors include zero as no self-factor requirement", () => {
   assert.match(contentSource, /MAX_SELF_STARS \+ 1/);
-  assert.match(contentSource, /stars === 0 \? " · 本体无要求"/);
+  assert.match(contentSource, /stars === 0 \? 'aria-label="0★ · 本体无要求"'/);
+  assert.match(contentSource, /title="0★ 表示本体无要求"/);
   assert.match(contentSource, /本体 0★ 表示本体可以没有该因子/);
 });
 
@@ -159,16 +144,17 @@ test("bulk recognition accumulates batches and applies sequential skill priority
   assert.match(contentSource, /id="clear-pending-recognition"/);
   assert.match(contentSource, /planSequentialSkillTiers\?\.\(newItems\)/);
   assert.match(contentSource, /前 10 项高，第 11–20 项中，第 21 项以后低/);
-  assert.match(contentSource, /plannedTier === ranking\.REQUIRED_TIER \? "必需" : \["高", "中", "低"\]\[plannedTier - 1\]/);
+  assert.match(contentSource, /factorChipContent\(next, next\.minStars, next\.minSelfStars, next\.tier\)/);
   assert.match(contentSource, /tierByKey\.get\(key\) \?\? 1/);
   assert.match(contentSource, /state\.recognitionBatches = \[\]/);
 });
 
-test("smart recognition is an optional mode inside factor selection", () => {
-  assert.match(contentSource, /smartRecognitionEnabled: false/);
-  assert.match(contentSource, /id="smart-recognition-toggle"/);
-  assert.match(contentSource, /不勾选时从下方目录逐项选择/);
-  assert.match(contentSource, /state\.smartRecognitionEnabled \? `<div class="smart-recognition-panel"/);
+test("paste temporarily replaces the manual catalog while sharing the selected list", () => {
+  assert.match(contentSource, /guideOpen: false/);
+  assert.match(contentSource, /id="toggle-guide".*返回手选.*粘贴攻略/);
+  assert.match(contentSource, /state\.guideOpen \? renderQuickRecognizer\(\) : renderConfigurator\(\)/);
+  assert.match(contentSource, /id="selected-factors">\$\{renderSelectedFactors\(\)\}/);
+  assert.doesNotMatch(contentSource, /smart-recognition-toggle|识别并预览|加入待导入|应用全部/);
 });
 
 test("role catalog uses three-row pagination instead of progressive loading", () => {
@@ -180,16 +166,17 @@ test("role catalog uses three-row pagination instead of progressive loading", ()
   assert.equal(contentSource.includes("roleCatalogLimit"), false);
 });
 
-test("selected white factors remain visible across subtype tabs", () => {
-  assert.match(contentSource, /function renderSelectedForColor\(colorId\)[\s\S]*?\.filter\(\(item\) => item\.colorId === colorId\);/);
-  assert.equal(/function renderSelectedForColor\(colorId\)[\s\S]*?item\.subtype === state\.activeSubtype[\s\S]*?function filteredCatalogFactors/.test(contentSource), false);
+test("selected factors remain visible across colors and white subtype tabs", () => {
+  const selected = contentSource.slice(contentSource.indexOf("function renderSelectedFactors("), contentSource.indexOf("function normalizeCatalogSearch("));
+  assert.match(selected, /state\.selected\.entries\(\)/);
+  assert.doesNotMatch(selected, /activeSubtype|activeColor/);
   assert.match(contentSource, /function filteredCatalogFactors[\s\S]*?factor\.subtype === state\.activeSubtype/);
 });
 
-test("search cache can be force-refreshed and cache hits are explicitly re-ranked", () => {
-  assert.match(contentSource, /id="force-refresh"/);
+test("automatic candidate caching and rescoring remain without a force refresh switch", () => {
+  assert.doesNotMatch(contentSource, /force-refresh|forceRefresh|本次强制刷新/);
   assert.match(contentSource, /searchGuard\.clearCache\(\)/);
-  assert.match(contentSource, /候选缓存，并按新的颜色与因子优先级重新评分排序/);
+  assert.match(contentSource, /复用 \$\{cacheHits\} 页缓存后重新评分/);
 });
 
 test("recognition labels distinguish proportional long-name OCR correction", () => {
@@ -198,17 +185,16 @@ test("recognition labels distinguish proportional long-name OCR correction", () 
 });
 
 test("long recognition previews stay compact and aggregate repeated notices", () => {
-  assert.match(contentSource, /\.recognition-preview-list\s*\{[^}]*max-height:min\(288px,42dvh\)[^}]*overflow:auto/);
-  assert.match(contentSource, /\.recognition-item\s*\{[^}]*min-height:52px/);
-  assert.match(contentSource, /\.recognition-name\s*\{[^}]*font-size:13px/);
-  assert.match(contentSource, /\.recognition-stars\s*\{[^}]*font-size:11px/);
+  assert.match(contentSource, /\.recognition-preview-list\s*\{[^}]*max-height:200px[^}]*overflow-y:auto/);
+  assert.match(contentSource, /\.picked-factor\s*\{[^}]*overflow-wrap:anywhere/);
+  assert.match(contentSource, /aria-label="待导入因子"/);
   assert.match(contentSource, /function renderRecognitionProblems\(ambiguous, unknown, errors\)/);
   assert.match(contentSource, /function renderRecognitionAutoSummary\(warnings\)/);
   assert.match(contentSource, /忽略 \$\{ignored\.length\} 处无效文字/);
   assert.match(contentSource, /ignoredText\.join\("、"\)/);
   assert.equal(contentSource.includes("<b>忽略 ${ignored.length} 处无效文字</b>"), false);
   assert.equal(contentSource.includes("已自动处理 ${warnings.length} 处，不影响导入"), false);
-  assert.match(contentSource, /需要修改 \$\{total\} 处，修正后才能加入/);
+  assert.match(contentSource, /需要修改 \$\{total\} 处，修正后才能导入/);
   assert.match(contentSource, /id="recognition-problems" role="alert" tabindex="-1"/);
   assert.equal(contentSource.includes("<b>识别提示</b>"), false);
 });
@@ -225,7 +211,7 @@ test("panel continuously follows browser window resizing", () => {
   assert.match(contentSource, /window\.visualViewport\?\.addEventListener\("resize", scheduleResponsivePanelLayout/);
   assert.equal(contentSource.includes("data-window-maximized"), false);
   assert.match(contentSource, /container:optimizer-panel \/ inline-size/);
-  assert.match(contentSource, /@container optimizer-panel \(min-width:560px\)/);
+  assert.match(contentSource, /@container optimizer-panel \(max-width:530px\)/);
   assert.match(contentSource, /@container optimizer-panel \(max-width:459px\)/);
   assert.match(contentSource, /--fs-title:clamp\(18px,calc\(16px \+ \.25vw\),22px\)/);
   assert.match(contentSource, /\.factor-catalog\s*\{[^}]*max-height:clamp\(220px,34dvh,400px\)/);

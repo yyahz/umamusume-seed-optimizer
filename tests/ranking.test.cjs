@@ -193,6 +193,80 @@ test("blue, red, green, and white factors all preserve the required tier", () =>
   assert.ok(scored.matches.every((match) => match.tier === ranking.REQUIRED_TIER));
 });
 
+test("a shared required red factor cannot dilute the ordinary red preference", () => {
+  const mile = { type: 2, num: 31, name: "英里", tier: 1, minStars: 6 };
+  const mud = { type: 2, num: 34, name: "泥地", tier: ranking.REQUIRED_TIER, minStars: 1 };
+  const slipstream = { type: 4, num: 201, name: "尾流", tier: 3, minStars: 1 };
+  const pool = [
+    candidate("B", [{ ...mud, stars: 1 }, { ...slipstream, stars: 1 }]),
+    candidate("A", [{ ...mud, stars: 1 }, { ...mile, stars: 6, rarity: 3 }])
+  ];
+  for (const desiredFactors of [[mile, slipstream], [mile, slipstream, mud]]) {
+    const ranked = ranking.rankCandidates(pool, { desiredFactors });
+    assert.deepEqual(ranked.map(row => [row.candidate.role_id, row.score]), [["A", 80], ["B", 17.2]]);
+    assert.equal(ranked[1].breakdown.red.score, 0);
+  }
+});
+
+test("required-only colors do not consume ordinary score or decide ordinary ties", () => {
+  const mud = { type: 2, num: 34, tier: ranking.REQUIRED_TIER, minStars: 1 };
+  const speed = { type: 1, num: 1, tier: 1, minStars: 6 };
+  const prefs = { colorOrder: ["red", "blue", "white", "green"], desiredFactors: [mud, speed] };
+  const ranked = ranking.rankCandidates([
+    candidate("extra-mud", [{ ...mud, stars: 6 }, { ...speed, stars: 6 }]),
+    candidate("extra-speed", [{ ...mud, stars: 1 }, { ...speed, stars: 9, rarity: 3 }]),
+    candidate("no-mud", [{ ...speed, stars: 9, rarity: 3 }]),
+    candidate("only-mud", [{ ...mud, stars: 1 }])
+  ], prefs);
+  assert.deepEqual(ranked.map(row => [row.candidate.role_id, row.score]), [
+    ["extra-speed", 100], ["extra-mud", 100], ["only-mud", 0], ["no-mud", 100]
+  ]);
+  assert.equal(ranked[0].breakdown.red.weight, 0);
+});
+
+test("required-only searches use the share of satisfied requirements across all colors", () => {
+  const desiredFactors = [1, 2, 2].map((type, num) => ({
+    type, num, tier: ranking.REQUIRED_TIER, minStars: 1
+  }));
+  const pool = [0, 1, 2, 3].map(n => candidate(String(n),
+    desiredFactors.slice(0, n).map(factor => ({ ...factor, stars: 1 }))));
+  assert.deepEqual(ranking.rankCandidates(pool, { desiredFactors }).map(row => row.score), [100, 66.7, 33.3, 0]);
+  assert.equal(ranking.scoreCandidate(candidate("empty", []), {}).score, 0);
+});
+
+test("closer blue and red shortfalls win ties without earning partial credit", () => {
+  for (const type of [1, 2]) {
+    for (const tier of [1, ranking.REQUIRED_TIER]) {
+      const target = { type, num: 1, minStars: 7, minSelfStars: 3, tier };
+      const ranked = ranking.rankCandidates([
+        candidate("missing", [], 200),
+        candidate("short-self", [{ ...target, stars: 7, rarity: 1 }], 100),
+        candidate("short-family", [{ ...target, stars: 6, rarity: 3 }]),
+        candidate("met", [{ ...target, stars: 7, rarity: 3 }])
+      ], { desiredFactors: [target] });
+      assert.deepEqual(ranked.map(row => [row.candidate.role_id, row.score]), [
+        ["met", 100], ["short-family", 0], ["short-self", 0], ["missing", 0]
+      ]);
+    }
+  }
+});
+
+test("green and white partial credit includes only requested thresholds, keeping the existing full-match bonus", () => {
+  for (const type of [3, 4]) {
+    const factor = { type, num: 1, tier: 1 };
+    const score = (minStars, minSelfStars, stars, rarity) => ranking.scoreCandidate(
+      candidate("x", [{ ...factor, stars, rarity }]),
+      { desiredFactors: [{ ...factor, minStars, minSelfStars }] }
+    ).score;
+    assert.equal(score(9, 0, 1, 0), 7.8);
+    assert.equal(score(9, 0, 1, 1), 7.8);
+    assert.equal(score(9, 0, 6, 1), 46.7);
+    assert.equal(score(6, 2, 3, 2), 52.5);
+    assert.equal(score(1, 0, 1, 0), 86.1);
+    assert.equal(score(1, 0, 9, 3), 100);
+  }
+});
+
 test("category normalization prevents a long white wishlist from multiplying its color weight", () => {
   const desiredFactors = [
     { type: 1, num: 1, name: "速度", tier: 1, minSelfStars: 1, colorId: "blue" },

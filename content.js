@@ -35,17 +35,24 @@
     check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg>',
     spark: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l1.7 5.1L19 9l-5.3 1.9L12 16l-1.7-5.1L5 9l5.3-1.9L12 2Z"/><path d="m18.5 15 .9 2.6L22 18.5l-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6Z"/></svg>',
     close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>',
-    grip: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01"/></svg>',
+    reset: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8 8 0 1 1 1.3 6M4 4v6h6"/></svg>',
+    stop: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="3" fill="currentColor" stroke="none"/></svg>',
+    swap: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h17m-4-4 4 4-4 4M21 17H4m4-4-4 4 4 4"/></svg>',
+    back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m6-6-6 6 6 6"/></svg>',
     up: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg>',
     down: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
     search: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>',
     copy: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>',
-    scan: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H6a2 2 0 0 0-2 2v2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M8 9h8M8 13h8M8 17h5"/></svg>'
+    clipboard: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 12h6m-6 4h4"/><rect x="9" y="3" width="6" height="4" rx="1"/></svg>'
   };
 
   const ROLE_PAGE_SIZE = 6;
+  const GUIDE_EXAMPLE = "毅力9本体3，英里9本体3，心头一击，位置感打基础点燃青春智，URA剧本";
+  let recognitionTimer = null;
   const RESULT_LIMIT = 80;
-  const CLOSED_PANEL_RETENTION_MS = 5 * 60_000;
+  const CLOSED_PANEL_RETENTION_MS = 60_000;
+  const CARD_BATCH_SIZE = 10;
+  const SEARCH_DEPTHS = [2, 3, 4, 8, ranking.MAX_SEARCH_DEPTH];
 
   const state = {
     open: false,
@@ -55,6 +62,7 @@
     roleQuery: "",
     roleRarity: "all",
     rolePage: 1,
+    rolesCollapsed: false,
     selectedRoleIds: new Set(),
     roles: [],
     activeColor: "blue",
@@ -67,17 +75,20 @@
     factorCatalogNames: new Map(),
     factorSearchAliases: new Map(),
     factorIndex: null,
-    smartRecognitionEnabled: false,
+    guideOpen: false,
+    editingFactor: null,
     quickFactorText: "",
     recognition: null,
     recognitionBatches: [],
     recognitionNotice: null,
     importUndo: null,
     depth: 2,
+    highQuality: false,
     filterFull: true,
-    forceRefresh: false,
+    catalogStatus: "",
     status: "正在读取简中因子目录…",
     statusKind: "neutral",
+    resultContext: null,
     resultTotal: 0,
     results: []
   };
@@ -90,6 +101,7 @@
     if (!resolver) return;
     pending.delete(message.requestId);
     clearTimeout(resolver.timer);
+    resolver.cleanup();
     if (message.ok) resolver.resolve(message.result);
     else {
       const detail = message.error && typeof message.error === "object"
@@ -101,14 +113,22 @@
     }
   });
 
-  function bridgeRequest(action, payload = {}) {
+  function bridgeRequest(action, payload = {}, signal) {
+    signal?.throwIfAborted();
     const requestId = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pending.delete(requestId);
-        reject(new Error("请求超时；请刷新吗哩吗哩页面后重试"));
-      }, 30000);
-      pending.set(requestId, { resolve, reject, timer });
+      const cleanup = () => signal?.removeEventListener("abort", abort);
+      const cancel = error => {
+        if (!pending.delete(requestId)) return;
+        clearTimeout(timer);
+        cleanup();
+        if (action === "SEARCH_PAGE") window.postMessage({ channel: REQUEST_CHANNEL, requestId, action: "CANCEL_SEARCH_PAGE" }, "*");
+        reject(error);
+      };
+      const abort = () => cancel(signal.reason);
+      const timer = setTimeout(() => cancel(new Error("请求超时；请刷新吗哩吗哩页面后重试")), 30000);
+      pending.set(requestId, { resolve, reject, timer, cleanup });
+      signal?.addEventListener("abort", abort, { once: true });
       window.postMessage({ channel: REQUEST_CHANNEL, requestId, action, payload }, "*");
     });
   }
@@ -123,7 +143,21 @@
   }
 
   function clampDepth(value) {
-    return Math.min(5, Math.max(2, Number(value) || 2));
+    // Migrate old settings to the closest preset, preferring fewer pages on ties.
+    const pages = Math.min(ranking.MAX_SEARCH_DEPTH, Math.max(2, Number(value) || 2));
+    return SEARCH_DEPTHS.reduce((best, n) => Math.abs(n - pages) < Math.abs(best - pages) ? n : best);
+  }
+
+  function effectiveDepth() {
+    // Keep the ordinary selection intact while high quality is enabled.
+    return state.highQuality ? ranking.MAX_SEARCH_DEPTH : state.depth;
+  }
+
+  function renderDepthOptions(depth) {
+    return SEARCH_DEPTHS.map(pages => {
+      const limit = pages * ranking.SEARCH_PAGE_SIZE;
+      return `<option value="${pages}" title="每组最多 ${limit} 位"${depth === pages ? " selected" : ""}>${pages} 页</option>`;
+    }).join("");
   }
 
   function cooldownSeconds() {
@@ -166,7 +200,8 @@
       colorOrder: [...state.colorOrder],
       cardIds: [...state.selectedRoleIds],
       desiredFactors: [...state.selected.values()].map((item) => ({ ...item })),
-      depth: state.depth,
+      depth: effectiveDepth(),
+      highQuality: state.highQuality,
       filterFull: state.filterFull
     };
   }
@@ -175,6 +210,7 @@
     return {
       colorOrder: [...state.colorOrder],
       depth: state.depth,
+      highQuality: state.highQuality,
       filterFull: state.filterFull
     };
   }
@@ -187,6 +223,7 @@
   }
 
   function savePreferences() {
+    if (state.resultContext) updateActionBar();
     void chrome.storage.local
       .set({ [STORAGE_KEY]: persistentPreferenceDocument() })
       .catch(() => {});
@@ -203,12 +240,14 @@
     const stored = document[STORAGE_KEY] || {};
     const session = sessionResponse?.ok ? sessionResponse.value || {} : {};
     state.colorOrder = ranking.normalizeColorOrder(stored.colorOrder);
+    state.activeColor = state.colorOrder[0];
     state.selectedRoleIds = new Set(
       (Array.isArray(session.cardIds) ? session.cardIds : [])
         .filter((cardId) => cardId !== null && cardId !== undefined)
         .map(String)
     );
     state.depth = clampDepth(stored.depth);
+    state.highQuality = stored.highQuality === true;
     state.filterFull = stored.filterFull !== false;
     for (const factor of Array.isArray(session.desiredFactors) ? session.desiredFactors : []) {
       if (factor && factor.type !== undefined && factor.num !== undefined) {
@@ -282,199 +321,206 @@
       .section-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; margin-bottom:12px; }
       h2 { margin:0; font-size:16px; line-height:1.35; }
       .helper { margin:4px 0 0; color:var(--muted); font-size:12px; line-height:1.55; }
-      .priority-list { display:grid; gap:8px; margin:0; padding:0; list-style:none; }
-      .priority-item { position:relative; min-height:58px; display:grid; grid-template-columns:36px minmax(0,1fr) 44px 44px; align-items:center; gap:6px; border:1px solid var(--line); border-left:5px solid var(--factor-color); border-radius:14px; padding:6px 6px 6px 8px; background:var(--factor-soft); user-select:none; }
-      .priority-item.dragging { opacity:.55; }
-      .priority-item.drop-before::before,.priority-item.drop-after::after { content:""; position:absolute; z-index:2; left:4px; right:4px; height:4px; border-radius:99px; background:var(--brand); box-shadow:0 0 0 3px #fff; pointer-events:none; }
-      .priority-item.drop-before::before { top:-7px; }
-      .priority-item.drop-after::after { bottom:-7px; }
-      .rank-number { width:32px; height:32px; display:grid; place-items:center; border-radius:10px; color:#fff; background:var(--factor-color); font-weight:800; font-variant-numeric:tabular-nums; }
-      .factor-title { font-weight:750; }
-      .factor-description { overflow:hidden; color:var(--muted); font-size:12px; white-space:nowrap; text-overflow:ellipsis; }
-      .grip { display:inline-flex; align-items:center; gap:7px; }
-      .grip svg { color:var(--muted); }
-      .role-tools { display:grid; gap:8px; }
-      .role-tabs { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
-      .role-tab { min-height:44px; border:1px solid var(--line); border-radius:11px; color:var(--muted); background:#fff; font-size:12px; font-weight:700; }
-      .role-tab.active { color:var(--brand-dark); border-color:var(--brand); background:#e9f7ef; }
-      .role-catalog-shell { margin-top:8px; overflow:hidden; border:1px solid var(--line); border-radius:14px; background:#fff; }
-      .role-catalog { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; padding:6px; }
-      .role-option { min-height:60px; display:grid; grid-template-columns:44px minmax(0,1fr); align-items:center; gap:8px; border:1px solid transparent; border-radius:11px; padding:6px; color:var(--ink); background:#fff; text-align:left; }
-      .role-option:hover { border-color:var(--brand); background:#f0faf4; }
-      .role-option.selected { color:var(--brand-dark); border-color:var(--brand); background:#e9f7ef; box-shadow:inset 0 0 0 1px var(--brand); }
-      .role-image { width:44px; height:44px; object-fit:cover; border:1px solid var(--line); border-radius:10px; background:#eef2ed; }
-      .role-image-fallback { display:grid; place-items:center; color:var(--muted); font-weight:800; }
+      /* Both rows use the same tracks. Ranks and dots never shift the label's center. */
+      .priority-list,.factor-tabs { --column-gap:14px; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:var(--column-gap); }
+      .priority-list { user-select:none; }
+      .priority-slot { position:relative; min-width:0; }
+      .priority-item,.factor-tab { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center; min-height:42px; min-width:0; padding:0 8px; border:1px solid var(--line); border-radius:10px; font-size:15px; font-weight:700; line-height:1.35; white-space:nowrap; }
+      .color-label { grid-column:2; grid-row:1; text-align:center; }
+      .rank-number,.tab-dot { grid-column:1; grid-row:1; }
+      .priority-item { border-color:color-mix(in srgb,var(--factor-color) 24%,var(--factor-soft)); color:color-mix(in srgb,var(--factor-color) 77%,var(--ink)); background:var(--factor-soft); cursor:grab; touch-action:none; }
+      .priority-item span { pointer-events:none; }
+      .priority-item:hover { border-color:var(--factor-color); }
+      .priority-item:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
+      .priority-item.dragging { opacity:.6; cursor:grabbing; outline:1px dashed var(--factor-color); }
+      .priority-item.destination { outline:2px solid var(--factor-color); outline-offset:1px; transform:translateY(-2px); }
+      .rank-number { justify-self:center; width:22px; border-radius:7px; background:#fffe; text-align:center; font:750 14px/22px system-ui,sans-serif; }
+      .swap-priority { position:absolute; z-index:1; top:50%; left:calc(100% + var(--column-gap) / 2); transform:translate(-50%,-50%); display:grid; place-items:center; width:34px; height:34px; padding:0; border:3px solid white; border-radius:50%; background:#f0f4fc; color:#53658b; }
+      .swap-priority svg { width:19px; height:19px; }
+      .swap-priority:is(:hover,:focus-visible) { color:var(--brand); background:#dfe8ff; }
+      .role-tools { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; margin-bottom:9px; }
+      #role-rarity { min-width:96px; font-size:13px; color:var(--muted); }
+      #role-toggle { display:grid; place-items:center; width:30px; height:30px; padding:0; border:0; border-radius:8px; color:var(--muted); background:#f2f5fb; }
+      #role-toggle:hover { color:var(--brand); background:#e8eeff; }
+      .chosen-roles { display:flex; flex-wrap:wrap; gap:6px; max-height:132px; overflow:auto; scrollbar-width:thin; }
+      .chosen-role { display:inline-flex; align-items:center; gap:5px; max-width:100%; padding:3px 7px 3px 4px; border:1px solid #cedafb; border-radius:18px; font-size:12px; color:var(--brand-dark); background:#eff4ff; }
+      .chosen-role span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .chosen-role img { width:26px; height:26px; object-fit:contain; }
+      .chosen-role svg { width:15px; height:15px; }
+      .chosen-role:hover svg { color:var(--danger); }
+      .role-catalog { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; }
+      .role-option { display:grid; align-items:center; border:1px solid transparent; border-radius:11px; color:var(--ink); text-align:left; }
+      .role-image { display:block; width:50px; height:50px; object-fit:contain; }
+      .role-image-fallback { display:grid; place-items:center; color:var(--muted); background:#f0f3fc; border-radius:50%; font-weight:800; }
       .role-option-name { overflow:hidden; font-size:12px; font-weight:750; line-height:1.35; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
       .role-rarity { margin-top:3px; color:#9a6700; font-size:10px; font-weight:800; letter-spacing:.04em; }
       .catalog-pagination { min-height:52px; display:grid; grid-template-columns:minmax(88px,1fr) auto minmax(88px,1fr); align-items:center; gap:8px; padding:6px; border-top:1px solid var(--line); background:#fafcfb; }
-      .catalog-page-button { min-height:44px; border:1px solid var(--line); border-radius:10px; color:var(--brand-dark); background:#fff; font-size:12px; font-weight:750; }
-      .catalog-page-button:hover:not(:disabled) { border-color:var(--brand); background:#e9f7ef; }
-      .catalog-page-button:disabled { cursor:not-allowed; color:#98a29c; background:#f1f4f2; }
       .catalog-page-status { min-width:64px; color:var(--muted); font-size:11px; font-weight:750; text-align:center; font-variant-numeric:tabular-nums; white-space:nowrap; }
-      .selected-role-summary { min-height:36px; display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:8px; border-radius:11px; padding:6px 9px; color:var(--muted); background:var(--surface-2); font-size:11px; }
-      .clear-roles { min-height:44px; flex:0 0 auto; border:0; border-radius:10px; padding:0 12px; color:var(--brand-dark); background:#e9f7ef; font-size:12px; font-weight:750; }
-      .section-head-actions { display:flex; flex:0 0 auto; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:7px; }
-      .reset-factors { min-height:44px; border:1px solid #e7b9b4; border-radius:10px; padding:0 11px; color:var(--danger); background:#fff7f6; font-size:12px; font-weight:800; }
-      .reset-factors:hover { border-color:var(--danger); background:#fff0ee; }
-      .selection-method { margin-bottom:12px; border:1px solid var(--line); border-radius:14px; padding:8px 10px; background:#fafcfb; }
-      .smart-recognition-option { min-height:44px; display:flex; align-items:center; gap:9px; color:var(--ink); font-size:13px; font-weight:800; cursor:pointer; }
-      .smart-recognition-option input { width:20px; height:20px; flex:0 0 auto; accent-color:var(--brand); }
-      .selection-method:focus-within { border-color:var(--brand); box-shadow:0 0 0 3px #12834d1a; }
-      .selection-method-note { margin:0 0 3px 29px; color:var(--muted); font-size:11px; line-height:1.45; }
-      .smart-recognition-panel { margin-bottom:12px; }
-      .smart-recognition-panel .quick-recognizer { margin-bottom:0; }
-      .quick-recognizer { margin-bottom:12px; border:1px solid #cfe3d6; border-radius:14px; padding:12px; background:#f6fbf8; }
-      .recognizer-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }
-      .recognizer-label { display:block; color:var(--ink); font-size:13px; font-weight:800; }
-      .recognizer-helper { margin:3px 0 0; color:var(--muted); font-size:11px; line-height:1.5; }
-      .recognizer-kicker { flex:0 0 auto; border-radius:999px; padding:3px 7px; color:var(--brand-dark); background:#e4f4ea; font-size:10px; font-weight:750; }
-      .recognizer-textarea { width:100%; min-height:92px; margin-top:9px; resize:vertical; border:1px solid var(--line); border-radius:11px; padding:10px 11px; color:var(--ink); background:#fff; font-size:13px; line-height:1.55; }
-      .recognizer-textarea::placeholder { color:#89958e; }
-      .recognizer-actions { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:8px; }
-      .recognizer-hint { color:var(--muted); font-size:10px; line-height:1.4; }
-      .recognizer-button,.recognition-apply,.recognition-cancel,.undo-import { min-height:44px; border-radius:11px; padding:0 13px; font-size:12px; font-weight:800; }
-      .recognizer-button { flex:0 0 auto; display:inline-flex; align-items:center; gap:7px; border:1px solid var(--brand); color:var(--brand-dark); background:#fff; }
-      .recognizer-button:hover { background:#e9f7ef; }
-      .recognizer-button:disabled { cursor:not-allowed; opacity:.48; }
-      .recognizer-button svg { width:18px; height:18px; }
-      .recognition-feedback { display:grid; gap:8px; margin-top:10px; }
-      .recognition-draft { display:grid; gap:8px; margin-top:10px; border:1px solid #b9ddc8; border-radius:12px; padding:9px; background:#f7fcf9; }
-      .recognition-details { color:var(--ink); font-size:11px; }
-      .recognition-details summary { min-height:36px; display:flex; align-items:center; cursor:pointer; color:var(--brand-dark); font-weight:800; }
-      .recognition-details[open] summary { margin-bottom:6px; }
-      .recognition-summary { display:flex; align-items:center; justify-content:space-between; gap:8px; border-radius:10px; padding:8px 9px; color:var(--brand-dark); background:#e9f7ef; font-size:11px; font-weight:750; }
-      .recognition-tier-note { border-radius:10px; padding:8px 9px; color:#31523f; background:#edf7f1; font-size:11px; line-height:1.5; }
-      .recognition-list { display:grid; gap:5px; }
-      .recognition-preview-list { max-height:min(288px,42dvh); overflow:auto; border:1px solid var(--line); border-radius:11px; padding:5px; background:#fff; overscroll-behavior:contain; }
-      .recognition-item { min-height:52px; display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:10px; border:1px solid var(--line); border-left:4px solid var(--factor-color); border-radius:10px; padding:7px 9px; background:var(--factor-soft); }
-      .recognition-name { overflow:hidden; font-size:13px; font-weight:800; line-height:1.35; white-space:nowrap; text-overflow:ellipsis; }
-      .recognition-kind { margin-top:3px; color:var(--muted); font-size:11px; line-height:1.35; }
-      .recognition-stars { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:4px; color:var(--ink); font-size:11px; font-weight:800; text-align:right; }
-      .recognition-stars span { border-radius:999px; padding:3px 6px; background:#ffffffb8; white-space:nowrap; }
+      .selected-role-summary { display:flex; align-items:center; }
+      .clear-roles,.reset-factors { display:inline-flex; align-items:center; gap:4px; flex:none; border:1px solid var(--line); background:white; font-weight:650; color:var(--muted); }
+      .reset-factors svg,.toggle-guide svg { width:16px; height:16px; }
+      .toggle-guide { display:inline-flex; align-items:center; gap:6px; min-height:35px; padding:0 12px; border:1px solid #cbd8fc; border-radius:9px; color:var(--brand-dark); background:#f4f7ff; font-size:13px; font-weight:650; }
+      .toggle-guide:hover { background:#e8eeff; }
+      .recognizer-textarea { display:block; width:100%; min-height:66px; resize:vertical; border:1px solid #b4c4f6; border-radius:10px; padding:9px 11px; color:var(--ink); background:#fafbff; font:inherit; font-size:14px; line-height:1.6; }
+      .recognizer-textarea:focus { outline:2px solid #4262da26; border-color:var(--brand); background:white; }
+      #recognition-feedback { display:grid; gap:7px; margin-top:6px; }
+      .recognition-summary { display:flex; align-items:center; flex-wrap:wrap; gap:3px 10px; min-height:28px; color:var(--ink); font-size:13px; }
+      .recognition-summary strong { margin-right:auto; }
+      .recognition-summary button { min-height:30px; padding:0 5px; font-weight:650; border:0; background:transparent; color:var(--brand-dark); border-radius:7px; }
+      .recognition-summary button:hover { background:#edf2ff; }
+      .recognition-preview { display:flex; align-items:center; gap:7px; }
+      .recognition-preview-list { flex:1; min-width:0; }
+      .recognition-apply { flex:none; padding:0 14px; border:0; background:linear-gradient(110deg,#3061e3,#5646d8); color:white; font-weight:700; }
       .recognition-issue-summary { border-radius:10px; padding:8px 9px; color:#6f4f00; background:#fff6d8; font-size:11px; line-height:1.45; }
       .recognition-issue-summary.error { color:var(--danger); background:#fff0ee; }
       .recognition-issue-summary b { display:block; margin-bottom:3px; }
       .recognition-issue-summary p { margin:2px 0 0; overflow-wrap:anywhere; }
-      .recognition-issue { border-radius:10px; padding:8px 9px; color:#6f4f00; background:#fff6d8; font-size:11px; line-height:1.5; }
-      .recognition-issue.error { color:var(--danger); background:#fff0ee; }
-      .recognition-issue b { display:block; margin-bottom:2px; }
-      .recognition-preview-actions { display:flex; justify-content:flex-end; gap:7px; }
-      .recognition-apply { border:0; color:#fff; background:var(--brand); }
-      .recognition-apply:disabled { cursor:not-allowed; opacity:.48; }
-      .recognition-cancel { border:1px solid var(--line); color:var(--muted); background:#fff; }
-      .recognition-notice { min-height:44px; display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:9px; border-radius:10px; padding:7px 9px; color:var(--brand-dark); background:#e9f7ef; font-size:11px; line-height:1.45; }
+      .recognition-notice { min-height:44px; display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:9px; border-radius:10px; padding:7px 9px; color:var(--brand-dark); background:#eff4ff; font-size:11px; line-height:1.45; }
       .recognition-notice.error { color:var(--danger); background:#fff0ee; }
-      .undo-import { flex:0 0 auto; border:1px solid currentColor; color:inherit; background:#fff; }
-      .factor-tabs { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin-bottom:12px; }
-      .factor-tab { min-height:44px; padding:6px; border:1px solid var(--line); border-radius:12px; color:var(--muted); background:#fff; font-weight:650; }
-      .factor-tab.active { color:var(--factor-color); border-color:var(--factor-color); background:var(--factor-soft); }
+      .undo-import { flex:0 0 auto; padding-inline:8px; }
+      .factor-tabs,.subtype-tabs { margin-bottom:9px; }
+      .factor-tab,.subtype-tab { color:var(--muted); background:white; }
+      .tab-dot { justify-self:end; margin-right:8px; width:9px; height:9px; border-radius:50%; background:var(--factor-color); }
+      .factor-tab.active,.subtype-tab:is(.active,:hover),.factor-option.selected { background:var(--factor-soft); color:color-mix(in srgb,var(--factor-color) 76%,var(--ink)); border-color:color-mix(in srgb,var(--factor-color) 48%,var(--factor-soft)); }
+      .subtype-tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+      .subtype-tab { min-height:36px; border:1px solid var(--line); border-radius:9px; padding:0 2px; font-size:14px; font-weight:650; }
       .search-field { position:relative; }
       .search-field svg { position:absolute; left:13px; top:12px; color:var(--muted); }
       .search-input { width:100%; min-height:46px; border:1px solid var(--line); border-radius:13px; padding:10px 12px 10px 42px; color:var(--ink); background:#fff; }
-      .subtype-tabs { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
-      .subtype-tab { min-height:44px; border:1px solid var(--line); border-radius:999px; padding:0 13px; color:var(--muted); background:#fff; font-size:12px; font-weight:700; }
-      .subtype-tab:hover,.subtype-tab.active { color:var(--factor-color); border-color:var(--factor-color); background:var(--factor-soft); }
-      .catalog-shell { margin:8px 0 14px; overflow:hidden; border:1px solid var(--line); border-radius:14px; background:#fff; }
-      .catalog-head { min-height:40px; display:flex; align-items:center; justify-content:space-between; gap:8px; padding:7px 10px; border-bottom:1px solid var(--line); color:var(--muted); font-size:11px; }
-      .factor-catalog { max-height:clamp(220px,34dvh,400px); overflow:auto; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px; padding:6px; overscroll-behavior:contain; }
-      .factor-option { min-height:52px; display:flex; align-items:flex-start; justify-content:space-between; gap:7px; border:1px solid transparent; border-radius:10px; padding:8px 10px; color:var(--ink); background:#fff; text-align:left; }
-      .factor-option:hover { border-color:var(--factor-color); background:var(--factor-soft); }
-      .factor-option.selected { color:var(--factor-color); border-color:var(--factor-color); background:var(--factor-soft); }
+      .catalog-shell { margin-top:9px; }
+      .factor-catalog,.picked-list,.recognition-preview-list { display:flex; flex-wrap:wrap; align-items:center; align-content:flex-start; gap:9px; max-height:200px; overflow-y:auto; scrollbar-width:thin; scrollbar-color:#c3cee5 transparent; }
+      .factor-catalog { max-height:clamp(220px,34dvh,400px); }
+      .factor-option { display:inline-flex; align-items:center; justify-content:center; gap:5px; min-height:42px; max-width:100%; padding:7px 16px; border:1px solid var(--line); border-radius:10px; background:white; color:var(--ink); text-align:left; }
+      .factor-option:hover { border-color:var(--factor-color); background:color-mix(in srgb,var(--factor-soft) 45%,white); }
+      .factor-option.selected .factor-option-state { order:-1; }
       .factor-option.gold-skill { border-color:#d7a72f; background:linear-gradient(135deg,#fffdf3,#fff5c8); }
       .factor-option.gold-skill:hover,.factor-option.gold-skill.selected { border-color:#b98200; background:linear-gradient(135deg,#fff8d8,#ffe99a); }
-      .factor-option-name { min-width:0; overflow:visible; font-size:12px; font-weight:650; line-height:1.4; white-space:normal; overflow-wrap:anywhere; text-overflow:clip; }
-      .factor-option-state { flex:0 0 auto; color:var(--factor-color); font-size:10px; font-weight:800; }
+      .factor-option-name { min-width:0; overflow:visible; font-size:16px; font-weight:650; line-height:1.4; white-space:normal; overflow-wrap:anywhere; text-overflow:clip; }
+      .factor-option-state { flex:0 0 auto; color:var(--factor-color); font-size:12px; font-weight:800; }
       .factor-option.gold-skill { grid-template-columns:minmax(0,1fr) auto; grid-template-areas:"name badge" "mapping mapping"; align-items:center; }
       .gold-skill .factor-option-name { grid-area:name; overflow:visible; white-space:normal; line-height:1.35; text-overflow:clip; }
       .gold-skill .factor-option-state { grid-area:badge; align-self:start; }
-      .factor-option-mapping { grid-area:mapping; min-width:0; margin-top:2px; overflow:hidden; color:#806000; font-size:10px; font-weight:650; line-height:1.35; white-space:normal; overflow-wrap:anywhere; }
-      .catalog-more { min-height:44px; width:100%; border:0; border-top:1px solid var(--line); color:var(--factor-color); background:var(--factor-soft); font-size:12px; font-weight:750; }
-      .badge { flex:0 0 auto; border-radius:999px; padding:3px 8px; color:var(--factor-color); background:var(--factor-soft); font-size:11px; font-weight:700; }
+      .factor-option-mapping { grid-area:mapping; min-width:0; margin-top:2px; overflow:hidden; color:#806000; font-size:12px; font-weight:650; line-height:1.35; white-space:normal; overflow-wrap:anywhere; }
+      .catalog-more { min-height:34px; width:100%; margin-top:6px; border:0; border-radius:9px; color:color-mix(in srgb,var(--factor-color) 70%,var(--ink)); background:var(--factor-soft); font-size:13px; font-weight:700; }
       .selected-empty { padding:18px 10px; color:var(--muted); text-align:center; font-size:13px; }
-      .tier-block { margin-top:10px; overflow:hidden; border:1px dashed color-mix(in srgb,var(--factor-color) 48%,var(--line)); border-radius:14px; background:color-mix(in srgb,var(--factor-soft) 48%,white); transition:border-color 160ms ease-out,background 160ms ease-out,box-shadow 160ms ease-out; }
-      .tier-block.factor-drop-active { border-style:solid; border-color:var(--factor-color); background:var(--factor-soft); box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--factor-color) 24%,transparent); }
-      .tier-block.required-tier { border-style:solid; border-width:2px; }
-      .tier-block.required-tier .tier-label { background:color-mix(in srgb,var(--factor-soft) 72%,white); }
-      .tier-block.required-tier .tier-label b { font-size:14px; }
-      .tier-label { min-height:40px; display:flex; align-items:center; gap:8px; padding:7px 10px; border-bottom:1px solid color-mix(in srgb,var(--factor-color) 18%,var(--line)); color:var(--muted); font-size:12px; font-weight:700; }
-      .tier-label b { color:var(--factor-color); font-size:13px; }
-      .tier-help { margin-left:auto; font-size:10px; font-weight:600; }
-      .tier-dot { width:8px; height:8px; border-radius:50%; background:var(--factor-color); opacity:var(--tier-opacity); }
-      .selected-list { min-height:68px; display:grid; align-content:start; gap:6px; padding:6px; }
-      .tier-empty { min-height:54px; display:grid; place-items:center; color:var(--muted); font-size:11px; text-align:center; }
-      .selected-card { display:grid; grid-template-columns:32px minmax(60px,1fr) 56px 56px 52px; grid-template-areas:"actions identity total self tier"; align-items:center; gap:7px; min-height:72px; padding:6px 7px; border:1px solid var(--line); border-left:4px solid var(--factor-color); border-radius:11px; background:#fff; cursor:grab; }
-      .selected-card:active { cursor:grabbing; }
-      .selected-card.dragging { opacity:.5; }
-      .factor-card-actions { grid-area:actions; display:grid; justify-items:center; gap:2px; }
-      .factor-drag-handle { width:28px; height:30px; display:grid; place-items:center; color:var(--muted); }
-      .selected-remove { width:30px; height:30px; display:grid; place-items:center; border:1px solid #f2c9c9; border-radius:8px; color:var(--danger); background:#fff7f7; cursor:pointer; }
-      .selected-remove:hover { border-color:var(--danger); background:#ffeded; }
-      .selected-remove svg { width:15px; height:15px; }
-      .selected-identity { grid-area:identity; min-width:0; }
-      .selected-name { overflow:hidden; font-size:12px; font-weight:700; white-space:nowrap; text-overflow:ellipsis; }
-      .selected-subtype { margin-top:2px; color:var(--muted); font-size:10px; }
-      .compact-factor-field { min-width:0; display:grid; gap:2px; color:var(--muted); font-size:10px; font-weight:700; text-align:center; }
-      .total-star-field { grid-area:total; }
-      .self-star-field { grid-area:self; }
-      .star-select { min-height:44px; width:100%; border:1px solid var(--line); border-radius:8px; padding:0 4px; color:var(--ink); background:#fff; font-size:11px; font-weight:750; }
-      .tier-field { grid-area:tier; display:grid; gap:3px; color:var(--muted); font-size:10px; font-weight:700; }
-      .tier-select { min-height:44px; width:100%; border:1px solid var(--line); border-radius:8px; padding:0 4px; color:var(--factor-color); background:#fff; font-size:11px; font-weight:800; }
+      #selected-factors { margin-top:13px; padding-top:9px; border-top:1px solid var(--line); }
+      .picked-heading { display:flex; align-items:center; flex-wrap:wrap; gap:5px 10px; min-height:30px; font-size:13px; color:var(--muted); }
+      .picked-heading b { color:var(--ink); font-size:15px; }
+      .picked-heading button { margin-left:auto; }
+      .picked-list { margin-top:9px; }
+      .picked-factor { display:inline-flex; align-items:center; gap:7px; min-height:40px; max-width:100%; padding:8px 14px; border:0; border-radius:9px; background:var(--factor-soft); color:color-mix(in srgb,var(--factor-color) 76%,var(--ink)); font-size:16px; font-weight:650; line-height:1.45; text-align:left; white-space:normal; overflow-wrap:anywhere; }
+      .picked-factor.required { padding-left:6px; box-shadow:inset 0 0 0 1px #dba334; }
+      .picked-factor .required-tag { border-radius:5px; font-size:13px; padding:2px 6px; }
+      button.picked-factor:hover { box-shadow:inset 0 0 0 1px var(--factor-color); }
+      .picked-factor[aria-pressed=true] { box-shadow:inset 0 0 0 2px var(--factor-color); }
+      .picked-factor.dragging { opacity:.55; cursor:grabbing; }
+      :is(.picked-factor,.factor-option,.chosen-role):focus-visible { outline-offset:-2px; }
+      .tier-targets { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin-top:7px; gap:5px; }
+      .tier-targets span { text-align:center; font-weight:650; padding:9px 0; font-size:13px; border:1px dashed #a1add6; border-radius:8px; color:var(--muted); }
+      .tier-targets .factor-drop-active { background:#edf2ff; border-color:var(--brand); color:var(--brand); }
+      .selected-card { margin-top:9px; display:grid; grid-template-columns:minmax(0,1fr) repeat(3,minmax(58px,74px)) auto; gap:7px; align-items:end; padding:9px; border-radius:10px; background:#f4f7ff; }
+      .editing-name { min-width:0; align-self:center; overflow-wrap:anywhere; font-size:15px; }
+      .selected-remove { display:inline-flex; align-items:center; justify-content:center; min-height:36px; gap:2px; padding-inline:5px; background:white; border:1px solid #f1d2dc; border-radius:9px; color:#ae314a; font-size:12px; font-weight:650; }
+      .selected-remove svg { width:15px; height:15px; stroke-width:2.2; }
+      .selected-remove:is(:hover,:focus-visible) { color:#a42d44; background:#ffedf1; border-color:#ebacbd; }
+      .compact-factor-field,.tier-field { display:grid; min-width:0; gap:4px; text-align:center; color:var(--muted); font-size:12px; font-weight:600; }
+      .star-select,.tier-select { width:100%; min-width:0; height:36px; padding:0 16px 0 4px; border:1px solid var(--line); border-radius:9px; color:var(--ink); background:#f7f9fe; font-weight:700; cursor:pointer; }
+      .tier-select { color:color-mix(in srgb,var(--factor-color) 68%,var(--ink)); background:var(--factor-soft); border-color:color-mix(in srgb,var(--factor-color) 20%,white); }
+      .selected-card select { font-size:12px; text-align:center; appearance:none; background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='m3 4.5 3 3 3-3' fill='none' stroke='%23586583' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); background-position:right 5px center; background-repeat:no-repeat; background-size:12px; }
+      .selected-card select:hover { border-color:var(--factor-color); }
+      .selected-card option { color:var(--ink); background:white; }
+      @media(forced-colors:active) { .selected-card select { appearance:auto; background-image:none; padding:0; } }
       .factor-option,.role-option,.tier-select,.star-select { touch-action:manipulation; }
-      .settings { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
-      .field-label { display:block; color:var(--muted); font-size:12px; font-weight:650; }
-      .select { width:100%; min-height:44px; margin-top:5px; border:1px solid var(--line); border-radius:11px; padding:0 10px; color:var(--ink); background:#fff; }
-      .toggle { min-height:44px; display:flex; align-items:center; gap:9px; margin-top:5px; }
-      .toggle input { width:20px; height:20px; accent-color:var(--brand); }
+      .settings { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+      .scope-page,.toggle { display:flex; align-items:center; gap:6px; min-height:36px; white-space:nowrap; color:var(--ink); font-size:13px; font-weight:600; }
+      .select { min-height:36px; border:1px solid #d4dcee; border-radius:9px; padding:0 8px; color:var(--ink); background:#fff; cursor:pointer; }
+      .toggle,.toggle input { cursor:pointer; }
+      .toggle input { width:17px; height:17px; margin:0; accent-color:var(--brand); }
+      #quality-help { margin-top:6px; }
       .action-bar { position:absolute; z-index:2; left:0; right:0; bottom:0; display:grid; gap:8px; padding:12px 14px max(12px,env(safe-area-inset-bottom)); border-top:1px solid var(--line); background:#fffffff2; backdrop-filter:blur(12px); }
       .primary { min-height:50px; border:0; border-radius:14px; color:#fff; background:linear-gradient(135deg,var(--brand),var(--brand-dark)); font-weight:800; box-shadow:0 7px 16px #0c74452b; }
       .primary:disabled { cursor:not-allowed; opacity:.5; box-shadow:none; }
       .status { min-height:20px; color:var(--muted); font-size:12px; text-align:center; }
       .status.error { color:var(--danger); }
       .status.success { color:var(--brand-dark); }
-      .results-head { display:flex; align-items:flex-end; justify-content:space-between; gap:12px; margin-bottom:10px; }
-      .result-count { color:var(--muted); font-size:12px; }
-      .result-list { display:grid; gap:10px; }
-      .result-card { overflow:hidden; border:1px solid var(--line); border-radius:16px; background:#fff; }
-      .result-top { display:grid; grid-template-columns:127px minmax(0,1fr) auto; align-items:center; gap:10px; padding:12px; }
-      .hero-family { width:127px; height:88px; display:grid; grid-template-columns:80px 42px; align-items:center; gap:5px; }
-      .hero-image { width:80px; height:80px; object-fit:cover; border:1px solid var(--line); border-radius:18px; background:#eef2ed; }
-      .parent-images { height:88px; display:grid; grid-template-rows:repeat(2,42px); gap:4px; }
-      .parent-image { width:42px; height:42px; object-fit:cover; border:1px solid var(--line); border-radius:11px; background:#eef2ed; }
-      .result-name { overflow:hidden; font-weight:800; white-space:nowrap; text-overflow:ellipsis; }
-      .result-meta { margin-top:4px; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
-      .score { min-width:66px; text-align:right; }
-      .score-value { color:var(--brand-dark); font-size:24px; font-weight:850; font-variant-numeric:tabular-nums; line-height:1; }
-      .score-label { margin-top:3px; color:var(--muted); font-size:10px; }
-      .score-track { height:6px; margin:0 12px; overflow:hidden; border-radius:99px; background:#e9eee9; }
-      .score-fill { height:100%; border-radius:inherit; background:linear-gradient(90deg,#51b87a,#0c7445); }
-      .breakdown { display:grid; grid-template-columns:repeat(4,1fr); gap:5px; padding:10px 12px 6px; }
-      .breakdown-item { min-width:0; border-radius:9px; padding:6px 5px; background:var(--factor-soft); color:var(--factor-color); text-align:center; }
-      .breakdown-item b { display:block; font-size:13px; font-variant-numeric:tabular-nums; }
-      .breakdown-item span { font-size:10px; }
-      .match-list { display:grid; gap:8px; padding:4px 12px 10px; }
-      .result-factor-group { display:grid; gap:5px; }
-      .result-factor-label { display:flex; align-items:center; gap:6px; color:var(--muted); font-size:10px; }
-      .result-factor-label b { color:var(--ink); font-size:11px; }
-      .factor-chip-list { display:flex; flex-wrap:wrap; gap:5px; }
-      .match-chip { border-radius:999px; padding:4px 8px; color:var(--factor-color); background:var(--factor-soft); font-size:11px; font-weight:650; }
-      .match-chip.selected-factor { box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--factor-color) 42%,transparent); font-weight:750; }
-      .match-chip.other-factor { color:color-mix(in srgb,var(--factor-color) 78%,#526158); background:color-mix(in srgb,var(--factor-soft) 72%,#f3f5f3); }
-      .match-chip.shortfall { border:1px dashed var(--factor-color); background:#fff; }
-      .result-actions { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 10px 10px; border-top:1px solid #edf0ed; }
-      .copy-button { min-height:44px; flex:0 0 auto; display:inline-flex; align-items:center; gap:7px; border:1px solid var(--line); border-radius:11px; padding:0 12px; color:var(--brand-dark); background:#fff; font-weight:700; white-space:nowrap; }
-      .scope-note { min-width:0; color:var(--muted); font-size:11px; }
+      #results-section { padding:0; border:0; background:none; box-shadow:none; }
+      .results-heading,.result-meta { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+      .results-heading { margin-bottom:10px; }
+      .result-count,.result-meta { color:var(--muted); font-size:12px; }
+      .result-list { display:grid; grid-template-columns:minmax(0,1fr); gap:14px; }
+      .result-card { overflow:hidden; border:1px solid #c6d2f8; border-radius:17px; background:white; box-shadow:0 3px 10px #38469310; }
+      .result-banner { position:relative; isolation:isolate; overflow:clip; display:flex; align-items:center; gap:10px; padding:8px 12px; color:#fff; background:linear-gradient(110deg,#2e5bd9,#5644ce 74%,#7056e1); }
+      .result-banner:before { content:""; position:absolute; z-index:-1; inset:0; background:repeating-conic-gradient(#ffffff1c 0 25%,transparent 0 50%) center / 24px 24px; mask-image:linear-gradient(90deg,transparent 35%,black 75%); transform:skewX(-18deg); }
+      .result-banner:after { content:""; position:absolute; z-index:-1; top:0; bottom:0; right:107px; width:13px; border-inline:6px solid #ffffff29; transform:skewX(-25deg); }
+      .rank-bib { display:grid; place-items:center; min-width:32px; height:26px; padding:0 5px; background:#fff; color:#334eba; transform:skewX(-9deg); border-radius:6px; font:900 17px/1 system-ui,sans-serif; }
+      .result-card:first-child .rank-bib { background:linear-gradient(#fffac6,#ffd66b); color:#73450c; }
+      .result-id { font:800 18px/1.25 system-ui,sans-serif; font-variant-numeric:tabular-nums; letter-spacing:.025em; overflow-wrap:anywhere; }
+      .result-banner .copy-button { margin-left:auto; min-height:32px; display:inline-flex; align-items:center; gap:5px; padding:0 11px; white-space:nowrap; border:none; border-radius:9px; background:white; color:#354ac0; font-size:13px; font-weight:700; }
+      .result-banner .copy-button:focus-visible { outline-color:white; }
+      .result-top { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:12px; padding:12px 14px 10px; }
+      .hero-family { display:grid; grid-template-columns:64px 32px; align-items:center; gap:4px; }
+      .parent-images { display:grid; grid-template-rows:repeat(2,32px); gap:2px; }
+      .hero-image,.parent-image { width:100%; aspect-ratio:1; object-fit:contain; }
+      .hero-family div[aria-hidden] { background:#edf1fb; border-radius:50%; }
+      .result-name { font-size:16px; font-weight:800; line-height:1.35; overflow-wrap:anywhere; }
+      .result-name span { display:inline-block; font-size:12px; color:var(--muted); font-weight:600; }
+      .result-meta { margin-top:5px; gap:4px 8px; font-variant-numeric:tabular-nums; }
+      .required-status { padding:2px 6px; border-radius:6px; }
+      .required-status.met { color:#147355; background:#e1f8ef; }
+      .required-status.unmet,.missing-chip { color:#a53639; background:#fff1ef; }
+      .score { text-align:right; }
+      .score-value { font:850 23px/1 system-ui,sans-serif; color:var(--brand-dark); font-variant-numeric:tabular-nums; }
+      .score-label { margin-top:5px; color:var(--muted); font-size:12px; }
+      .factor-chip-list { display:flex; flex-wrap:wrap; align-items:flex-start; gap:6px; padding:0 14px 10px; }
+      .match-chip,.missing-chip { border-radius:6px; padding:4px 7px; font-size:13px; font-weight:600; line-height:1.45; overflow-wrap:anywhere; }
+      .match-chip { color:color-mix(in srgb,var(--factor-color) 75%,var(--ink)); background:var(--factor-soft); }
+      .match-chip.selected-factor { box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--factor-color) 45%,transparent); font-weight:750; }
+      .match-chip.shortfall { box-shadow:none; border:1px dashed var(--factor-color); padding:3px 6px; }
+      .match-chip strong { display:inline-block; margin-left:5px; padding:0 4px; border-radius:4px; color:#a93533; background:#fff; font-size:12px; }
+      .factor-chip-list .required-factor { display:inline-flex; max-width:100%; overflow:hidden; border:1px solid #e6a21a; padding:0; background:#fff6da; color:color-mix(in srgb,var(--factor-color) 55%,var(--ink)); font-weight:750; box-shadow:none; }
+      .required-tag { display:grid; place-items:center; flex:none; padding:0 6px; background:#ffcb4b; color:#512e00; font-size:12px; font-weight:800; white-space:nowrap; }
+      .required-name { min-width:0; padding:3px 7px; }
+      .required-factor:is(.shortfall,.missing-chip) { border-color:#bd3446; background:#fff1ef; color:#9f2434; }
+      .required-factor:is(.shortfall,.missing-chip) .required-tag { background:#bd3446; color:white; }
+      .missing-title { margin:0 0 6px; padding-inline:14px; font-size:12px; color:#a53639; }
+      .detail-toggle { width:100%; display:flex; align-items:center; gap:4px; padding:0 14px; border:none; background:white; color:var(--muted); min-height:34px; font-size:12px; font-weight:700; }
+      .detail-title { flex:1; display:flex; align-items:center; gap:10px; margin-right:6px; }
+      .detail-title::after { content:""; flex:1; border-top:1px solid #cbd6ee; }
+      .detail-action,.detail-toggle svg { color:var(--brand-dark); }
+      .result-details { padding-bottom:14px; }
+      .detail-toggle:hover { background:#edf2ff; color:var(--brand-dark); }
+      .detail-toggle:focus-visible { outline-offset:-3px; }
+      .detail-toggle svg { width:16px; height:16px; }
+      .detail-toggle[aria-expanded=true] svg { transform:rotate(180deg); }
+      @container optimizer-panel (max-width:440px) {
+        .result-top { gap:8px; padding:10px; }
+        .hero-family { grid-template-columns:48px 24px; gap:2px; }
+        .parent-images { grid-template-rows:repeat(2,24px); }
+        .result-banner { gap:7px; padding:7px 9px; }
+        .result-id { font-size:15px; letter-spacing:0; }
+        .result-banner .copy-button { padding:0 8px; }
+        .result-banner:after { display:none; }
+        .result-name { font-size:14px; }
+        .score-value { font-size:19px; }
+        .result-meta { font-size:11px; }
+        .factor-chip-list,.missing-title,.detail-toggle { padding-inline:10px; }
+        .results-heading { gap:3px 6px; }
+      }
+      @container optimizer-panel (max-width:349px) {
+        .result-banner .copy-button svg { display:none; }
+        .rank-bib { min-width:24px; font-size:14px; }
+        .result-id { font-size:14px; }
+      }
+
       .loading-line { height:3px; overflow:hidden; border-radius:99px; background:#dfe8e1; }
       .loading-line::after { content:""; display:block; width:38%; height:100%; background:var(--brand); animation:loading 1s ease-in-out infinite alternate; }
       @keyframes loading { from { transform:translateX(-20%); } to { transform:translateX(190%); } }
       h1 { font-size:var(--fs-title); } h2 { font-size:var(--fs-lg); }
-      .score-value { font-size:var(--fs-score); }
-      .brand-credit,.role-rarity,.recognizer-kicker,.recognizer-hint,.recognition-kind,.factor-option-state,.factor-option-mapping,.tier-help,.selected-subtype,.compact-factor-field,.tier-field,.score-label,.breakdown-item span,.result-factor-label { font-size:var(--fs-xs); }
-      .catalog-page-status,.selected-role-summary,.selection-method-note,.recognizer-helper,.recognition-details,.recognition-summary,.recognition-tier-note,.recognition-stars,.recognition-issue-summary,.recognition-issue,.recognition-notice,.catalog-head,.tier-empty,.star-select,.tier-select,.result-factor-label b,.match-chip,.scope-note { font-size:var(--fs-sm); }
-      .subtitle,.helper,.factor-description,.role-tab,.role-option-name,.catalog-page-button,.clear-roles,.reset-factors,.recognizer-button,.recognition-apply,.recognition-cancel,.undo-import,.subtype-tab,.factor-option-name,.tier-label,.selected-name,.field-label,.status,.result-count,.result-meta { font-size:var(--fs-md); }
-      .smart-recognition-option,.recognizer-label,.recognition-name,.selected-empty,.tier-label b,.breakdown-item b { font-size:clamp(13px,calc(12px + .16vw),15px); }
-      @container optimizer-panel (min-width:560px) { .factor-catalog { grid-template-columns:repeat(3,minmax(0,1fr)); } .panel-body { padding-inline:18px; } }
-      @container optimizer-panel (min-width:680px) { .panel-body { padding-inline:20px; } .section { padding:18px; } .selected-card { min-height:70px; } }
-      @container optimizer-panel (max-width:459px) { .panel-header { padding-inline:12px; } .brand-mark { width:38px; height:38px; } .title-wrap { gap:9px; } .section { border-radius:16px; } .panel-body { padding-inline:10px; } .settings { grid-template-columns:1fr; } .factor-catalog { grid-template-columns:1fr; } .role-option { grid-template-columns:40px minmax(0,1fr); } .role-image { width:40px; height:40px; } .recognizer-head { display:block; } .recognizer-kicker { display:inline-block; margin-top:6px; } .recognizer-textarea { font-size:16px; } .recognizer-actions { align-items:stretch; flex-direction:column; } .recognizer-button { justify-content:center; } .recognition-item { align-items:start; grid-template-columns:1fr; } .recognition-stars { justify-content:flex-start; text-align:left; } .recognition-preview-actions { display:grid; grid-template-columns:1fr 1fr; } }
+      .brand-credit,.role-rarity { font-size:var(--fs-xs); }
+      .catalog-page-status,.selected-role-summary,.recognition-issue-summary,.recognition-notice,.star-select,.tier-select { font-size:var(--fs-sm); }
+      .subtitle,.helper,.role-option-name,.catalog-page-button,.clear-roles,.reset-factors,.recognition-apply,.undo-import,.status,.result-count { font-size:var(--fs-md); }
+      .selected-empty { width:100%; font-size:clamp(13px,calc(12px + .16vw),15px); }
+      @container optimizer-panel (max-width:459px) { .panel-header { padding-inline:12px; } .brand-mark { width:38px; height:38px; } .title-wrap { gap:9px; } }
       @media (max-height:700px) { .panel-header { padding-block:10px; } .panel-body { padding-top:10px; } .section { padding-block:12px; } .factor-catalog { max-height:220px; } }
       @media (prefers-reduced-motion:reduce) { *,*::before,*::after { scroll-behavior:auto!important; animation-duration:.01ms!important; animation-iteration-count:1!important; transition-duration:.01ms!important; } }
 /* Art theme; original sidebar dimensions are preserved. See THIRD_PARTY_NOTICES.md. */
@@ -492,13 +538,16 @@
 .source-link{min-height:18px;text-decoration-color:#bfc8e0}
 .source-link:hover{color:var(--brand)}
 .source-link:focus-visible{outline-color:var(--focus)}
-.panel-header .icon-button{background:#ffffffc9;color:#4e5c81;border:1px solid #dce3f6;width:36px;height:36px;border-radius:50%}
-.panel-header .icon-button:hover{background:#fff;color:var(--brand)}
+.panel button,.selected-card select{transition:color .14s,background-color .14s,border-color .14s,box-shadow .14s}
+.panel button:disabled{cursor:not-allowed}
+.panel button svg{flex:none;pointer-events:none}
+.panel-header .icon-button{background:#ffffffcf;color:#516184;border:1px solid #dce3f6;width:36px;height:36px;padding:0;border-radius:50%}
+.panel-header .icon-button:hover{background:#fff;color:var(--brand);box-shadow:0 2px 7px #33458418}
 .tool-tabs{display:flex;flex:0 0 auto;gap:8px;padding:7px 14px 11px;background:#fff;border-bottom:1px solid #dde3f4;box-shadow:0 2px 7px #27377008}
 .tool-tabs button,.catalog-page-button{display:flex;justify-content:center;align-items:center;gap:8px}
 .tool-tabs button{flex:1;min-height:42px;border:0;border-radius:11px;background:#f0f3fb;color:#516184;font-size:15px;font-weight:750}
 .tool-tabs button:hover{background:#e5ecff;color:var(--brand-dark)}
-.tool-tabs button[aria-selected=true],.primary{color:#fff;background:linear-gradient(115deg,transparent 78%,#fff1 78% 81%,transparent 81% 83%,#fff1 83% 88%,transparent 88%),linear-gradient(110deg,#3061e8,#5343d8);box-shadow:0 3px 8px #3547d02b}
+.tool-tabs button[aria-selected=true],.primary{color:#fff;background:linear-gradient(110deg,#3262e8,#5746dd);box-shadow:inset 0 1px 0 #ffffff29,0 3px 8px #3547d024}
 .panel-body{flex:1;padding:14px 14px 18px;counter-reset:stage;scrollbar-width:thin;scrollbar-color:#c3cee5 transparent}
 .section{padding:14px;border-radius:16px;box-shadow:0 3px 11px #4b48850b}
 .section-head{align-items:center;gap:8px;margin-bottom:10px;counter-increment:stage}
@@ -507,25 +556,15 @@
 .selected-role-summary,.sort-note{color:var(--muted);font-size:12px}
 .selected-role-summary{min-width:0;min-height:26px;margin:0;padding:0;background:none;gap:5px}
 .selected-role-summary>span,.role-option-name,.role-costume{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.clear-roles,.reset-factors{min-height:28px;padding:0 9px;border-radius:8px;font-size:12px}
-.clear-roles,.section-head .badge{background:#eaf0ff;color:var(--brand-dark)}
-.clear-roles:hover{background:#dce6ff}
+.clear-roles,.reset-factors{min-height:30px;padding:0 9px;border-radius:9px;font-size:12px}
+.clear-roles:hover,.reset-factors:hover,#clear-pending-recognition:hover{background:#fff1f3;color:#b32445;border-color:#f5c1ce}
 .search-input{min-height:42px;border-radius:11px;border-color:#d4dcee;background:#fafbff;padding:8px 12px 8px 40px;font-size:14px}
 .search-input::placeholder,.recognizer-textarea::placeholder{color:#697795}
 .search-input:focus{background:#fff}
 .search-field svg{left:12px;top:50%;transform:translateY(-50%);width:18px;height:18px;pointer-events:none}
-.role-tabs{gap:2px;border-radius:10px;background:#eef2fa;padding:3px}
-.role-tab{display:flex;align-items:center;justify-content:center;gap:5px;padding:0 3px;min-height:32px;background:transparent;border:0;border-radius:8px;color:#526081;font-size:13px}
-.role-tab span{font-size:11px;font-weight:600;font-variant-numeric:tabular-nums}
-.role-tab:hover{color:var(--brand-dark);background:#ffffff80}
-.role-tab.active{color:var(--brand-dark);background:#fff;box-shadow:0 1px 4px #1d34691b}
-.role-catalog-shell{margin:0;border:0;overflow:visible}
-.role-catalog{gap:7px;padding:0}
-.role-option{position:relative;grid-template-columns:48px minmax(0,1fr);gap:9px;min-height:64px;padding:6px;border-color:#e2e7f3;background:#fcfdff;transition:background-color .15s,border-color .15s}
+.role-option{position:relative;grid-template-columns:50px minmax(0,1fr);gap:9px;min-height:64px;padding:6px;border-color:#e2e7f3;background:#fcfdff;transition:background-color .15s,border-color .15s}
 .role-option:hover{background:#f3f6ff;border-color:#9fb2ed}
 .role-option.selected{color:var(--brand-dark);border-color:var(--brand);background:#edf2ff;box-shadow:inset 0 0 0 .5px var(--brand)}
-.role-image,.hero-image,.parent-image{background:#f0f3fc;border-color:#e0e4f0}
-.role-image{width:48px;height:48px}
 .role-caption{display:grid;min-width:0;gap:2px}
 .role-option-name{display:block;font-size:14px;font-weight:750}
 .role-costume{font-size:11px;line-height:1.3;color:var(--muted)}
@@ -533,45 +572,56 @@
 .role-check{position:absolute;right:4px;bottom:4px;display:grid;place-items:center;color:#fff;background:var(--brand);border-radius:50%;width:17px;height:17px}
 .role-check svg,.factor-option-state svg{width:14px;height:14px;stroke-width:2.7}
 .catalog-pagination{min-height:38px;border:0;background:none;margin-top:9px;padding:0}
-.catalog-page-button{min-height:38px;border-color:#d1dcff;color:var(--brand-dark);background:#f0f4ff;font-size:13px}
-.catalog-page-button svg{width:16px;height:16px;transform:rotate(-90deg)}
-.catalog-page-button:hover:not(:disabled){background:#e1e9ff;border-color:#97aef9}
-.catalog-page-button:disabled{border-color:#e6e9f1;background:#f7f8fc;color:#838eab}
+.catalog-page-button,.copy-button,.undo-import{min-height:38px;border:1px solid #d6dff8;border-radius:10px;color:var(--brand-dark);background:#f4f7ff;font-size:13px;font-weight:650}
+.catalog-page-button svg,.copy-button svg{width:17px;height:17px;stroke-width:2.1}
+.catalog-page-button svg{transform:rotate(-90deg)}
+:is(.catalog-page-button,.copy-button,.undo-import):hover:not(:disabled){background:#e8eeff;border-color:#a3b6f5;color:#253fc1}
+:is(.catalog-page-button,.primary,.recognition-apply):disabled{border-color:#e2e7f2;background:#eff2f8;color:#737f9b;opacity:1;box-shadow:none}
+.recognition-apply{min-height:38px;border-radius:10px;font-size:13px}
+.recognition-apply:hover:not(:disabled){background:var(--brand-dark)}
+.factor-tab:hover:not(.active){background:color-mix(in srgb,var(--factor-soft) 48%,white);border-color:color-mix(in srgb,var(--factor-color) 45%,white)}
 .catalog-page-status{font-size:13px}
-.priority-item{cursor:grab}
-.priority-item button:disabled{cursor:default;opacity:.32}
-.rules{margin:-3px 0 8px;font-size:12px;color:var(--muted)}
+.rules{margin-top:8px;font-size:12px;color:var(--muted)}
 .rules summary{width:fit-content;cursor:pointer;line-height:26px}
 .rules summary:hover{color:var(--brand-dark)}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.selection-method{background:#f6f8ff;padding:0 12px;border-radius:11px}
-.selection-method:focus-within{border-color:#9aaeee;box-shadow:0 0 0 3px #315cff12}
-.smart-recognition-option svg{color:var(--brand)}
-.smart-recognition-option input{appearance:none;width:38px;height:22px;border-radius:30px;background:#75809c;margin:0 0 0 auto;cursor:pointer;transition:background-color .15s}
-.smart-recognition-option input:before{content:"";display:block;width:16px;height:16px;margin:3px;border-radius:50%;background:#fff;transition:transform .15s}
-.smart-recognition-option input:checked{background:var(--brand)}
-.smart-recognition-option input:checked:before{transform:translateX(16px)}
-@media(forced-colors:active){.smart-recognition-option input{appearance:auto}.smart-recognition-option input:before{display:none}}
-.quick-recognizer,.recognition-draft{background:#f9faff;border-color:#dbe3f7}
-.recognizer-kicker,.recognition-notice,.recognition-summary,.recognizer-button:hover{background:#edf1ff;color:var(--brand-dark)}
-.catalog-head{background:#f8faff}
-.factor-option{min-height:42px;align-items:center}
 .factor-option.gold-skill{display:grid;row-gap:3px}
 .factor-option-state{display:inline-flex;align-items:center;gap:3px}
-.factor-option.selected .factor-option-state{color:var(--ink)}
-.tier-block{background:color-mix(in srgb,var(--factor-soft) 35%,white)}
-.vacant .tier-label{min-height:36px;border-bottom:none}
 .selected-empty{padding:9px 6px;font-size:13px}
 .action-bar{position:relative;flex:none;padding:8px 14px max(12px,env(safe-area-inset-bottom));gap:6px;background:#fff;border-color:#dfe3f2;box-shadow:0 -4px 16px #444e850c}
 .status{font-size:13px;line-height:1.5;min-height:20px}
-.primary{min-height:46px;font-size:16px;letter-spacing:.04em;border-radius:12px}
+.search-actions{display:grid}
+.search-actions button{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:0 12px;white-space:nowrap}
+.search-actions .primary{min-height:46px;font-size:15px;letter-spacing:.02em;border-radius:12px}
+#depth:disabled{color:var(--muted);background:#f2f4fa;opacity:1;cursor:not-allowed}
 .primary:hover:not(:disabled){filter:brightness(1.06)}
-.primary:disabled{box-shadow:none}
-.result-card{border-color:#e2e3ee;box-shadow:0 3px 12px #4b488509}
-.score-value{color:#327c49}
-.score-fill{background:linear-gradient(90deg,#9ccd73,#55a962)}
-.result-actions{background:#fdfdff}
-@container optimizer-panel (min-width:720px){.role-catalog{grid-template-columns:repeat(3,minmax(0,1fr))}}
+#stop-button{background:#fff1f3;color:#af2344;border:1px solid #f6bcc9;box-shadow:none}
+#stop-button:hover{background:#ffe3e9;filter:none}
+.panel button:active:not(:disabled){box-shadow:inset 0 0 0 50px #26356712}
+@container optimizer-panel (max-width:640px){
+  .priority-item,.factor-tab{font-size:14px}
+  .rank-number{width:19px;font-size:13px;line-height:20px}
+  .swap-priority{width:30px;height:30px;border-width:2px}
+  .factor-option{padding-inline:11px;min-height:40px}
+  .factor-option-name,.picked-factor{font-size:15px}
+  .picked-factor{padding:7px 11px}
+  .factor-catalog,.picked-list,.recognition-preview-list{gap:7px}
+}
+@container optimizer-panel (max-width:530px){
+  .priority-suffix{display:none}
+  .factor-tab{padding-inline:2px}
+  .tab-dot{width:8px;height:8px;margin-right:5px}
+  .rank-number{width:18px;font-size:12px}
+  .picked-heading{gap:5px 7px;font-size:12px}
+  .picked-heading b{font-size:14px}
+  .settings{display:grid;grid-template-columns:1fr 1fr;gap:3px 10px}
+  .scope-page{grid-column:1/-1;justify-content:space-between}
+  .scope-page select{min-width:92px}
+}
+@container optimizer-panel (max-width:485px){
+  .selected-card{grid-template-columns:repeat(3,minmax(0,1fr)) auto}
+  .editing-name{grid-column:1/-1}
+}
 @container optimizer-panel (max-width:440px){
   .panel-body{padding:10px}.section{padding:12px}
   .tool-tabs{padding-inline:10px}.race-mark{width:102px;right:50px}
@@ -581,27 +631,38 @@
   .sort-note,.selected-role-summary{font-size:11px}
 }
 @container optimizer-panel (max-width:360px){
-  .race-mark{display:none}.role-tab{gap:3px;font-size:12px}
+  .race-mark{display:none}
   .role-option{grid-template-columns:34px minmax(0,1fr);gap:4px}
   .role-image{width:34px;height:34px}.role-option-name{font-size:12px}
-  .section-head-actions{gap:4px;flex-shrink:1}
+  .role-costume{font-size:10.5px}
+  .scope-page,.toggle{gap:4px;font-size:12px}
+  .selected-card{gap:4px;padding-inline:5px}
+  .recognition-preview{flex-wrap:wrap}
+  .recognition-preview-list{flex-basis:100%}
+  .recognition-apply{margin-left:auto}
+  .subtype-tab{font-size:13px}
+  .picked-heading span{order:1;width:100%}
+  .priority-item{padding-inline:4px}
+  .swap-priority{width:26px;height:26px}
+  .swap-priority svg{width:16px;height:16px}
+  .rank-number{width:15px;line-height:18px}
+  .tab-dot{display:none}
 }
-@media (max-height:700px){.panel-header{padding-block:7px}.tool-tabs{padding-block:5px}.action-bar{padding-block:6px;gap:3px}.primary{min-height:40px}}
-.factor-drag-handle{display:none}
-.selected-remove svg{width:21px;height:21px;stroke-width:2}
-.factor-card-actions{display:flex;align-items:center;justify-content:center;gap:0;align-self:center}
-.selected-remove{padding:0;margin:0;appearance:none;display:flex;align-items:center;justify-content:center;line-height:1;flex-shrink:0}
-.selected-remove svg{display:block;flex:0 0 21px}
-.priority-list{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-.priority-item{min-height:46px;grid-template-columns:24px minmax(0,1fr) 24px 24px;gap:4px;padding:5px 6px;border-left-width:3px;border-radius:10px}
-.priority-item .rank-number{width:24px;height:24px;border-radius:7px;font-size:12px}
-.priority-item .factor-title{font-size:12px;white-space:nowrap}.priority-item .factor-description,.priority-item .grip svg{display:none}
-.priority-item .grip{gap:0}.priority-item .icon-button{width:24px;height:32px;padding:0;border-radius:6px}
-.priority-item .icon-button svg{width:16px;height:16px;transform:rotate(-90deg)}
-.priority-item.drop-before:before,.priority-item.drop-after:after{top:4px;bottom:4px;height:auto;width:3px;right:auto}
-.priority-item.drop-before:before{left:-6px}.priority-item.drop-after:after{left:auto;right:-6px}
-@container optimizer-panel (min-width:720px){.priority-list{grid-template-columns:repeat(4,minmax(0,1fr))}}
-@container optimizer-panel (max-width:359px){.priority-item{grid-template-columns:22px minmax(0,1fr) 20px 20px;gap:2px;padding-inline:4px}.priority-item .icon-button{width:20px}.priority-item .rank-number{width:22px;height:22px}.priority-item .factor-title{font-size:11px}}
+@media (max-height:700px){.panel-header{padding-block:7px}.tool-tabs{padding-block:5px}.action-bar{padding-block:6px;gap:3px}.search-actions .primary{min-height:40px}}
+@container optimizer-panel (max-width:330px){
+  .role-tools{gap:5px}
+  #role-rarity{min-width:80px;padding-inline:3px}
+  .search-input{padding-inline:30px 4px;font-size:12px}
+  .search-field svg{left:8px}
+  .factor-option{padding-inline:9px}
+  .settings,.role-catalog{grid-template-columns:minmax(0,1fr)}
+  .section-head{flex-wrap:wrap}
+  .selected-card{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .selected-remove{grid-column:1/-1}
+  .sort-note{max-width:82px}
+  .priority-item,.factor-tab{padding-inline:0}
+  .rank-number{background:none;width:auto}
+}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{transition:none!important}}
 
       #hints-panel{flex:1;min-height:0;width:100%;border:0;background:transparent}
@@ -632,7 +693,12 @@
         <div id="seed-results"></div>
       </div>
       <iframe id="hints-panel" title="技能查找" role="tabpanel" aria-labelledby="hints-tab" hidden></iframe>
-      <footer class="action-bar"><div class="status" id="status" aria-live="polite"></div><button class="primary" id="search-button" type="button">开始寻找合适种马</button></footer>
+      <footer class="action-bar"><div class="status" id="status" aria-live="polite"></div>
+        <div class="search-actions">
+          <button class="primary" id="search-button" type="button">${ICONS.search}<span id="search-label">开始寻找合适种马</span></button>
+          <button class="primary" id="stop-button" type="button" hidden>${ICONS.stop}停止搜索并保留结果</button>
+        </div>
+      </footer>
     </div>
   `;
 
@@ -645,12 +711,19 @@
       controls: shadow.getElementById("seed-controls"),
       results: shadow.getElementById("seed-results"),
       status: shadow.getElementById("status"),
-      searchButton: shadow.getElementById("search-button")
+      searchButton: shadow.getElementById("search-button"),
+      searchLabel: shadow.getElementById("search-label"),
+      stopButton: shadow.getElementById("stop-button")
     });
     elements.close.addEventListener("click", () => setOpen(false));
     elements.scrim.addEventListener("click", () => setOpen(false));
     elements.searchButton.addEventListener("click", searchCandidates);
-    elements.results.addEventListener("click", copyResultId);
+    elements.stopButton.addEventListener("click", () => state.searchController?.abort());
+    elements.results.addEventListener("click", handleResultClick);
+    elements.results.addEventListener("focusin", event => {
+      const card = event.target.closest(".result-card");
+      if (card && !card.nextElementSibling) appendResultCards(card);
+    });
     const toolTabs = [shadow.getElementById("seed-tab"), shadow.getElementById("hints-tab")];
     const hintsPanel = shadow.getElementById("hints-panel");
     const hintsUrl = chrome.runtime.getURL("hint-finder/index.html");
@@ -691,6 +764,7 @@
     closedPanelTimer = null;
     if (state.open) return;
     state.factorIndex = null;
+    elements.cardObserver?.disconnect();
     if (!renderedResults?.length) return;
     if (!elements.body.hidden) lastSeedScroll = elements.body.scrollTop;
     restoreSeedScroll = renderedResults === state.results;
@@ -718,6 +792,10 @@
       if (firstOpen) void initialize();
       setTimeout(() => { if (state.open) elements.panel.focus({ preventScroll:true }); }, 0);
     } else {
+      if (recognitionTimer !== null) {
+        cancelRecognition();
+        controlsDirty = true;
+      }
       clearTimeout(cooldownRenderTimer);
       cooldownRenderTimer = null;
       if (state.factorIndex || renderedResults?.length) {
@@ -767,7 +845,9 @@
         const parts = role.name.match(/^[【［\[](.+?)[】］\]](.+)$/u);
         const name = parts?.[2] || role.name;
         return `<button class="role-option ${selected ? "selected" : ""}" type="button" data-role-id="${escapeHtml(cardId)}" aria-pressed="${selected}" title="${escapeHtml(role.name)} · ${rarity}">
-          ${role.icon_url ? `<img class="role-image" src="${escapeHtml(role.icon_url)}" alt="" loading="lazy">` : `<span class="role-image role-image-fallback" aria-hidden="true">${escapeHtml(name.slice(0, 1))}</span>`}
+          ${role.icon_url
+            ? `<img class="role-image" src="${escapeHtml(role.icon_url)}" alt="" loading="lazy" draggable="false">`
+            : `<span class="role-image role-image-fallback" aria-hidden="true">${escapeHtml(name.slice(0, 1))}</span>`}
           <span class="role-caption">
             <span class="role-option-name">${escapeHtml(name)}</span>
             ${parts ? `<span class="role-costume">${escapeHtml(parts[1])}</span>` : ""}
@@ -786,78 +866,106 @@
   }
 
   function renderRoleSelector() {
-    const rarityOptions = [
-      { id: "all", name: "全部" },
-      { id: "3", name: "三星" },
-      { id: "2", name: "二星" },
-      { id: "1", name: "一星" }
-    ];
+    if (state.rolesCollapsed) {
+      return state.roles.filter(role => state.selectedRoleIds.has(String(role.card_id))).map(role => {
+        const name = escapeHtml(role.name);
+        return `<button type="button" data-role-id="${escapeHtml(role.card_id)}" class="chosen-role" aria-label="取消选择${name}" title="${name}">
+          ${role.icon_url ? `<img src="${escapeHtml(role.icon_url)}" alt="" loading="lazy">` : ""}
+          <span>${name}</span>${ICONS.close}
+        </button>`;
+      }).join("");
+    }
     return `<div class="role-tools">
       <div class="search-field">${ICONS.search}<input class="search-input" id="role-search" type="search" value="${escapeHtml(state.roleQuery)}" placeholder="搜索角色名称" aria-label="搜索角色名称" autocomplete="off"></div>
-      <div class="role-tabs" role="tablist" aria-label="角色初始星级">${rarityOptions.map((option) => {
-        const active = state.roleRarity === option.id;
-        const count = option.id === "all" ? state.roles.length : state.roles.filter((role) => role.rarity === Number(option.id)).length;
-        return `<button class="role-tab ${active ? "active" : ""}" type="button" role="tab" aria-selected="${active}" data-role-rarity="${option.id}">${option.name}<span>${count}</span></button>`;
-      }).join("")}</div>
-      <div class="role-catalog-shell" id="role-catalog-shell">${renderRoleCatalog()}</div>
-    </div>`;
+      <select class="select" id="role-rarity" aria-label="角色初始星级">
+        ${[["all","全部星级"],["3","三星"],["2","二星"],["1","一星"]].map(([id,name]) =>
+          `<option value="${id}"${state.roleRarity === id ? " selected" : ""}>${name}</option>`
+        ).join("")}
+      </select>
+    </div>
+    <div class="role-catalog-shell" id="role-catalog-shell">${renderRoleCatalog()}</div>`;
   }
 
   function renderColorOrder() {
     return state.colorOrder.map((colorId, index) => {
       const meta = COLOR_META[colorId];
-      return `
-        <li class="priority-item" draggable="true" tabindex="0" data-color="${colorId}" aria-label="${meta.name}，当前第 ${index + 1} 位，可拖动排序" style="--factor-color:${meta.color};--factor-soft:${meta.soft}">
+      const adjacent = COLOR_META[state.colorOrder[index + 1]];
+      const swap = adjacent ? `交换${meta.name}和${adjacent.name}` : "";
+      return `<div class="priority-slot">
+        <div class="priority-item" role="group" tabindex="0" data-color="${colorId}"
+          aria-label="${meta.name}，第 ${index + 1} 位，拖动或按左右方向键调整" title="${meta.description} · 拖动或按左右方向键调整"
+          style="--factor-color:${meta.color};--factor-soft:${meta.soft}">
           <span class="rank-number">${index + 1}</span>
-          <div><div class="factor-title"><span class="grip">${ICONS.grip}${meta.name}</span></div><div class="factor-description">${meta.description}</div></div>
-          <button class="icon-button order-up" type="button" data-color="${colorId}" aria-label="提高${meta.name}优先级" ${index === 0 ? "disabled" : ""}>${ICONS.up}</button>
-          <button class="icon-button order-down" type="button" data-color="${colorId}" aria-label="降低${meta.name}优先级" ${index === state.colorOrder.length - 1 ? "disabled" : ""}>${ICONS.down}</button>
-        </li>`;
+          <span class="color-label">${meta.name[0]}<span class="priority-suffix">因子</span></span>
+        </div>
+        ${swap ? `<button type="button" class="swap-priority" data-swap="${index}" aria-label="${swap}" title="${swap}">${ICONS.swap}</button>` : ""}
+      </div>`;
     }).join("");
   }
 
-  function renderSelectedForColor(colorId) {
-    const selected = [...state.selected.values()]
-      .filter((item) => item.colorId === colorId);
-    if (!selected.length) return '<div class="selected-empty">从上方选择因子后，可设置星级与优先级。</div>';
+  function tierLabel(tier) {
+    return tier === ranking.REQUIRED_TIER ? "必需" : ["高", "中", "低"][tier - 1];
+  }
+
+  function factorChipContent(factor, stars, selfStars, tier) {
+    const name = factor.virtualGold ? `${factor.name} → ${factor.lowerSkillName}` : factor.name;
+    const required = tier === ranking.REQUIRED_TIER;
+    const label = required ? '<b class="required-tag">必需</b>' : "";
+    const priority = !required && tier !== 1 ? ` · ${tierLabel(tier)}` : "";
+    return `${label}<span>${escapeHtml(name)} ${stars}★${selfStars ? `(本体${selfStars})` : ""}${priority}</span>`;
+  }
+
+  function renderFactorEditor(item) {
+    if (!item) return "";
+    const key = ranking.factorKey(item.type, item.num);
+    const meta = factorVisualMeta(item);
+    const tier = item.tier;
+    const tierOptions = [1, 2, 3, ranking.REQUIRED_TIER];
+    return `<div class="selected-card" id="factor-editor" role="group" aria-label="调整${escapeHtml(item.name)}"
+      style="--factor-color:${meta.color};--factor-soft:${meta.soft}">
+      <strong class="editing-name">${escapeHtml(item.name)}</strong>
+      <label class="compact-factor-field total-star-field">家系至少
+        <select class="star-select" data-total-star-key="${escapeHtml(key)}" aria-label="${escapeHtml(item.name)}最低家系合计星数">
+          ${Array.from({ length: ranking.MAX_FACTOR_STARS }, (_, index) => index + 1).map((stars) => `<option value="${stars}" ${stars === ranking.clampFactorStars(item.minStars) ? "selected" : ""}>${stars}★</option>`).join("")}
+        </select>
+      </label>
+      <label class="compact-factor-field self-star-field">本体至少
+        <select class="star-select" data-self-star-key="${escapeHtml(key)}" aria-label="${escapeHtml(item.name)}最低本体星数" title="0★ 表示本体无要求">
+          ${Array.from({ length: ranking.MAX_SELF_STARS + 1 }, (_, stars) => `<option value="${stars}" ${stars === 0 ? 'aria-label="0★ · 本体无要求"' : ""} ${stars === ranking.clampSelfStars(item.minSelfStars) ? "selected" : ""}>${stars}★</option>`).join("")}
+        </select>
+      </label>
+      <label class="tier-field">优先级
+        <select class="tier-select" data-tier-key="${escapeHtml(key)}" aria-label="${escapeHtml(item.name)}优先级">
+          ${tierOptions.map((value) => `<option value="${value}" ${value === tier ? "selected" : ""}>${tierLabel(value)}</option>`).join("")}
+        </select>
+      </label>
+      <button class="selected-remove" type="button" data-remove-factor="${escapeHtml(key)}" aria-label="删除${escapeHtml(item.name)}" title="移除因子">${ICONS.close}移除</button>
+    </div>`;
+  }
+
+  function renderSelectedFactors() {
+    // The entry order is part of search planning. Only sort the display copy.
+    const entries = [...state.selected.entries()].sort(([, a], [, b]) =>
+      Number(b.tier === ranking.REQUIRED_TIER) - Number(a.tier === ranking.REQUIRED_TIER) ||
+      state.colorOrder.indexOf(a.colorId) - state.colorOrder.indexOf(b.colorId)
+    );
     const tiers = [1, 2, 3, ranking.REQUIRED_TIER];
-    return tiers.map((tier) => {
-      const entries = selected.filter((item) => Number(item.tier) === tier);
-      const required = tier === ranking.REQUIRED_TIER;
-      const tierName = required ? "必须双门槛达标" : "优先级";
-      const tierLabel = required ? "必需" : ["高", "中", "低"][tier - 1];
-      const tierOptions = [1, 2, 3, ranking.REQUIRED_TIER];
-      return `
-        <div class="tier-block ${required ? "required-tier" : ""} ${entries.length ? "" : "vacant"}" data-factor-tier="${tier}">
-          <div class="tier-label"><span class="tier-dot" style="--tier-opacity:${required ? 1 : 1 - (tier - 1) * .28}"></span><b>${tierLabel}</b>${tierName}<span class="tier-help">拖动因子到此处</span></div>
-          ${entries.length ? `<div class="selected-list">${entries.map((item) => {
-            const key = ranking.factorKey(item.type, item.num);
-            const itemMeta = factorVisualMeta(item);
-            return `<div class="selected-card" role="group" draggable="true" tabindex="0" data-key="${escapeHtml(key)}" aria-label="${escapeHtml(item.name)}，当前${required ? "必需" : `${tierLabel}优先级`}，可拖动到其他优先级" style="--factor-color:${itemMeta.color};--factor-soft:${itemMeta.soft}">
-              <div class="factor-card-actions">
-                <span class="factor-drag-handle" aria-hidden="true">${ICONS.grip}</span>
-                <button class="selected-remove" type="button" data-remove-factor="${escapeHtml(key)}" aria-label="删除${escapeHtml(item.name)}" title="删除该因子">${ICONS.close}</button>
-              </div>
-              <div class="selected-identity"><div class="selected-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</div><div class="selected-subtype">${escapeHtml(selectedFactorSubtitle(item))}</div></div>
-              <label class="compact-factor-field total-star-field">家系至少
-                <select class="star-select" data-total-star-key="${escapeHtml(key)}" aria-label="${escapeHtml(item.name)}最低家系合计星数">
-                  ${Array.from({ length: ranking.MAX_FACTOR_STARS }, (_, index) => index + 1).map((stars) => `<option value="${stars}" ${stars === ranking.clampFactorStars(item.minStars) ? "selected" : ""}>${stars}★</option>`).join("")}
-                </select>
-              </label>
-              <label class="compact-factor-field self-star-field">本体至少
-                <select class="star-select" data-self-star-key="${escapeHtml(key)}" aria-label="${escapeHtml(item.name)}最低本体星数">
-                  ${Array.from({ length: ranking.MAX_SELF_STARS + 1 }, (_, stars) => stars).map((stars) => `<option value="${stars}" ${stars === ranking.clampSelfStars(item.minSelfStars) ? "selected" : ""}>${stars}★${stars === 0 ? " · 本体无要求" : ""}</option>`).join("")}
-                </select>
-              </label>
-              <label class="tier-field">优先级
-                <select class="tier-select" data-tier-key="${escapeHtml(key)}" aria-label="${escapeHtml(item.name)}优先级">
-                  ${tierOptions.map((value) => `<option value="${value}" ${value === tier ? "selected" : ""}>${value === ranking.REQUIRED_TIER ? "必需" : ["高", "中", "低"][value - 1]}</option>`).join("")}
-                </select>
-              </label>
-            </div>`;
-          }).join("")}</div>` : ""}
-        </div>`;
-    }).join("");
+    return `<div class="picked-heading">
+      <b>已选 ${entries.length} 项</b>
+      ${entries.length ? `<span>点因子修改星级和优先级</span>
+        <button class="reset-factors" id="reset-factors" type="button">${ICONS.reset}重置因子</button>` : '<span>选择因子后可调整星级和优先级</span>'}
+    </div>
+    ${entries.length ? `<div class="picked-list" id="picked-list">${entries.map(([key, item]) => {
+      const meta = factorVisualMeta(item);
+      const required = item.tier === ranking.REQUIRED_TIER;
+      const info = `${item.name} · ${selectedFactorSubtitle(item)} · 家系至少 ${item.minStars}★ · 本体至少 ${item.minSelfStars}★ · ${tierLabel(item.tier)}`;
+      return `<button type="button" draggable="true" class="picked-factor${required ? " required" : ""}" data-edit-factor="${escapeHtml(key)}"
+        aria-pressed="${state.editingFactor === key}" aria-label="${escapeHtml(info)}" title="${escapeHtml(info)} · 点击编辑，拖动可改优先级"
+        style="--factor-color:${meta.color};--factor-soft:${meta.soft}">${factorChipContent(item, item.minStars, item.minSelfStars, item.tier)}</button>`;
+    }).join("")}</div>
+    <div class="tier-targets" hidden>${tiers.map(tier => `<span data-factor-tier="${tier}">${tierLabel(tier)}</span>`).join("")}</div>
+    ${renderFactorEditor(state.selected.get(state.editingFactor))}` : ""}
+    ${renderRecognitionNotice()}`;
   }
 
   function normalizeCatalogSearch(value) {
@@ -897,13 +1005,12 @@
         const mapping = factor.virtualGold ? ` → ${factor.lowerSkillName}` : "";
         return `<button class="factor-option ${factor.virtualGold ? "gold-skill" : ""} ${selected ? "selected" : ""}" type="button" ${selected ? `data-selected-factor="${escapeHtml(key)}"` : `data-add-factor="${escapeHtml(catalogKey)}"`} aria-pressed="${selected}" title="${escapeHtml(factor.name)}${escapeHtml(mapping)} · ${selected ? "再次点击取消选择" : equivalent ? "点击改用此名称显示" : escapeHtml(factor.subtype)}">
           <span class="factor-option-name">${escapeHtml(factor.name)}</span>
-          <span class="factor-option-state">${selected ? ICONS.check : factor.virtualGold ? "金技能" : equivalent ? "同一下位" : escapeHtml(factor.subtype)}</span>
+          ${selected || factor.virtualGold || equivalent ? `<span class="factor-option-state">${selected ? ICONS.check : factor.virtualGold ? "金技能" : "同一下位"}</span>` : ""}
           ${factor.virtualGold ? `<span class="factor-option-mapping">对应因子：${escapeHtml(factor.lowerSkillName)}</span>` : ""}
         </button>`;
       }).join("")
       : '<div class="selected-empty" style="grid-column:1/-1">没有找到符合条件的因子。</div>';
-    return `<div class="catalog-head"><span>可选因子</span><span>显示 ${visible.length} / ${matches.length}</span></div>
-      <div class="factor-catalog" id="factor-catalog">${items}</div>
+    return `<div class="factor-catalog" id="factor-catalog" aria-label="可选因子，显示 ${visible.length} / ${matches.length}">${items}</div>
       ${visible.length < matches.length ? `<button class="catalog-more" id="catalog-more" type="button">再显示 ${Math.min(60, matches.length - visible.length)} 项</button>` : ""}`;
   }
 
@@ -973,23 +1080,27 @@
     }).length;
   }
 
-  function renderRecognitionItem(item, tierByKey) {
-    const factor = item.factor || item;
+  function recognizedSelection(item, tierByKey) {
     const key = recognitionItemKey(item);
-    const meta = factorVisualMeta(factor);
-    const current = key ? state.selected.get(key) : null;
-    const totalStars = item.explicitTotal ? item.minStars : current?.minStars ?? 1;
-    const selfStars = item.explicitSelf ? item.minSelfStars : current?.minSelfStars ?? ranking.DEFAULT_SELF_STARS;
-    const totalNote = item.explicitTotal ? "" : current ? " 保留当前" : " 默认";
-    const selfNote = item.explicitSelf ? "" : current ? " 保留当前" : " 默认";
-    const plannedTier = current
-      ? ranking.clampTier(current.tier, 1, true)
-      : tierByKey.get(key) ?? 1;
-    const tierNote = current ? " 保留当前" : " 本轮预排";
-    return `<div class="recognition-item" style="--factor-color:${meta.color};--factor-soft:${meta.soft}" title="${escapeHtml(item.sourceText || factor.name)}">
-      <div><div class="recognition-name">${escapeHtml(factor.name)}</div><div class="recognition-kind">${escapeHtml(selectedFactorSubtitle(factor))} · ${recognitionMatchLabel(item.matchKind)}</div></div>
-      <div class="recognition-stars"><span>家 ${totalStars}★${totalNote}</span><span>本 ${selfStars}★${selfNote}</span><span>${plannedTier === ranking.REQUIRED_TIER ? "必需" : ["高", "中", "低"][plannedTier - 1]}${tierNote}</span></div>
-    </div>`;
+    const current = state.selected.get(key);
+    return {
+      ...(item.factor || item),
+      tier: current ? ranking.clampTier(current.tier, 1, true) : tierByKey.get(key) ?? 1,
+      minStars: item.explicitTotal ? ranking.clampFactorStars(item.minStars) : current?.minStars ?? 1,
+      minSelfStars: item.explicitSelf
+        ? ranking.clampSelfStars(item.minSelfStars)
+        : current?.minSelfStars ?? ranking.DEFAULT_SELF_STARS
+    };
+  }
+
+  function renderRecognitionItem(item, tierByKey) {
+    const next = recognizedSelection(item, tierByKey);
+    const meta = factorVisualMeta(next);
+    const info = `${item.sourceText || next.name} · ${recognitionMatchLabel(item.matchKind)} · ${selectedFactorSubtitle(next)} · ${tierLabel(next.tier)}优先级`;
+    return `<span class="picked-factor preview${next.tier === ranking.REQUIRED_TIER ? " required" : ""}"
+      style="--factor-color:${meta.color};--factor-soft:${meta.soft}" title="${escapeHtml(info)}">
+      ${factorChipContent(next, next.minStars, next.minSelfStars, next.tier)}
+    </span>`;
   }
 
   function compactRecognitionText(value, maxLength = 24) {
@@ -1031,7 +1142,7 @@
       const examples = recognitionExamples(errors, recognitionMessage);
       lines.push(`<p><b>星级或格式错误 ${errors.length} 处：</b>${escapeHtml(examples)}。</p>`);
     }
-    return `<div class="recognition-issue-summary error" id="recognition-problems" role="alert" tabindex="-1"><b>需要修改 ${total} 处，修正后才能加入</b>${lines.join("")}</div>`;
+    return `<div class="recognition-issue-summary error" id="recognition-problems" role="alert" tabindex="-1"><b>需要修改 ${total} 处，修正后才能导入</b>${lines.join("")}</div>`;
   }
 
   function renderRecognitionAutoSummary(warnings) {
@@ -1061,71 +1172,45 @@
     </div>`;
   }
 
-  function renderRecognitionPreview() {
+  function currentRecognitionReady() {
     const result = state.recognition;
-    if (!result) return "";
-    const resolved = Array.isArray(result.resolved) ? result.resolved : [];
-    const ambiguous = Array.isArray(result.ambiguous) ? result.ambiguous : [];
-    const unknown = Array.isArray(result.unknown) ? result.unknown : [];
-    const warnings = Array.isArray(result.warnings) ? result.warnings : [];
-    const errors = Array.isArray(result.errors) ? result.errors : [];
-    const cumulative = mergeRecognitionItems(resolved);
-    const tierByKey = plannedRecognitionTiers(cumulative);
-    const skillCount = newRecognitionSkillCount(cumulative);
-    const items = resolved.map((item) => renderRecognitionItem(item, tierByKey)).join("");
-    const problemSummary = renderRecognitionProblems(ambiguous, unknown, errors);
-    const autoSummary = renderRecognitionAutoSummary(warnings);
-    const problemCount = ambiguous.length + unknown.length + errors.length;
-    const canApply = Boolean(result.canApply && resolved.length && !errors.length);
-    return `<div class="recognition-feedback" id="recognition-feedback" aria-live="polite">
-      <div class="recognition-summary"><span>识别 ${resolved.length} 项</span><span>需修改 ${problemCount} · 自动处理 ${warnings.length}</span></div>
-      <div class="recognition-tier-note"><b>加入后的累计预排：</b>${skillCount >= 20 ? "前 10 项高，第 11–20 项中，第 21 项以后低" : `共 ${skillCount} 个新增技能，尚不足 20 个，本轮均为高`}；已有因子的手动优先级保持不变。</div>
-      ${items ? `<div class="recognition-list recognition-preview-list" aria-label="识别结果，共 ${resolved.length} 项">${items}</div>` : '<div class="recognition-issue error" role="alert"><b>没有识别到可用因子</b>请补充更完整的因子名称后重试。</div>'}
-      ${problemSummary}${autoSummary}
-      <div class="recognition-preview-actions">
-        <button class="recognition-cancel" id="cancel-factor-recognition" type="button">返回修改</button>
-        <button class="recognition-apply" id="stage-factor-recognition" type="button" ${canApply ? "" : "disabled"}>加入待导入 · ${resolved.length} 项</button>
-      </div>
-    </div>`;
+    return Boolean(result?.canApply && result.resolved?.length && !result.errors?.length &&
+      !result.ambiguous?.length && !result.unknown?.length);
   }
 
-  function renderPendingRecognition() {
-    const items = mergeRecognitionItems();
-    if (!items.length) return "";
+  function renderRecognitionPreview() {
+    const result = state.recognition;
+    const hasText = Boolean(state.quickFactorText.trim());
+    const staged = state.recognitionBatches.length;
+    const items = mergeRecognitionItems(result?.resolved);
     const tierByKey = plannedRecognitionTiers(items);
-    const skillCount = newRecognitionSkillCount(items);
-    return `<div class="recognition-draft" id="recognition-draft" aria-live="polite">
-      <div class="recognition-summary"><span>待导入 ${state.recognitionBatches.length} 段 · ${items.length} 项</span><span>新增技能 ${skillCount} 项</span></div>
-      <div class="recognition-tier-note"><b>本轮累计优先级：</b>${skillCount >= 20 ? "前 10 项高，第 11–20 项中，第 21 项以后低" : "技能不足 20 个，全部为高"}；重复因子已合并。</div>
-      <details class="recognition-details"><summary>查看累计清单</summary><div class="recognition-list">${items.map((item) => renderRecognitionItem(item, tierByKey)).join("")}</div></details>
-      <div class="recognition-preview-actions">
-        <button class="recognition-cancel" id="clear-pending-recognition" type="button">清空待导入</button>
-        <button class="recognition-apply" id="apply-pending-recognition" type="button">应用全部 ${items.length} 项</button>
-      </div>
+    const canApply = items.length && (!hasText || currentRecognitionReady());
+    const summary = hasText && !result ? "正在识别…"
+      : staged && hasText ? `共 ${staged + 1} 段 · ${items.length} 项`
+      : staged ? `已暂存 ${staged} 段 · ${items.length} 项`
+      : hasText ? `识别到 ${items.length} 项` : "粘贴后自动预览";
+    const problems = renderRecognitionProblems(result?.ambiguous || [], result?.unknown || [], result?.errors || []);
+    return `<div class="recognition-summary">
+      <strong>${summary}</strong>
+      ${staged ? '<button type="button" id="clear-pending-recognition">清空草稿</button>' : ""}
+      ${!hasText && !staged ? '<button type="button" id="fill-example">填入示例</button>' : ""}
+      ${currentRecognitionReady() ? '<button type="button" id="stage-factor-recognition">追加一段</button>' : ""}
+    </div>
+    ${newRecognitionSkillCount(items) >= 20 ? '<p class="helper">新增技能按原文顺序预排，前 10 项高，第 11–20 项中，第 21 项以后低。已选因子的优先级不变。</p>' : ""}
+    ${problems || (result && !result.resolved?.length ? '<p class="recognition-issue-summary error" role="alert">没有识别到可用因子，请补全名称。</p>' : "")}
+    ${renderRecognitionAutoSummary(result?.warnings || [])}
+    <div class="recognition-preview">
+      <div class="recognition-preview-list" aria-label="待导入因子">${items.map(item => renderRecognitionItem(item, tierByKey)).join("")}</div>
+      <button class="recognition-apply" id="apply-pending-recognition" type="button" ${canApply ? "" : "disabled"}>导入${items.length ? ` ${items.length} 项` : ""}</button>
     </div>`;
   }
 
   function renderQuickRecognizer() {
     const ready = Boolean(recognizer?.buildCatalogIndex && state.factors.length);
-    const disabled = !ready || !state.quickFactorText.trim();
     return `<div class="quick-recognizer">
-      <div class="recognizer-head"><div><label class="recognizer-label" for="bulk-factor-input">一键识别因子文本</label><p class="recognizer-helper" id="bulk-factor-help">可分多段识别并累计到待导入清单，确认后一次应用。</p></div><span class="recognizer-kicker">${ready ? "本地解析" : "尚未就绪"}</span></div>
-      <textarea class="recognizer-textarea" id="bulk-factor-input" aria-describedby="bulk-factor-help" placeholder="例如：毅力9本体3，英里9本体3，心头一击，位置感打基础点燃青春智，URA剧本" ${ready ? "" : "disabled"}>${escapeHtml(state.quickFactorText)}</textarea>
-      <div class="recognizer-actions"><span class="recognizer-hint">未写星级的新因子默认家系 1★、本体 0★；识别至少 20 个技能时会按原文顺序自动分为高 / 中 / 低。</span><button class="recognizer-button" id="recognize-factor-text" type="button" ${disabled ? "disabled" : ""}>${ICONS.scan}识别并预览</button></div>
-      ${renderPendingRecognition()}
-      ${renderRecognitionPreview()}
+      <textarea class="recognizer-textarea" id="bulk-factor-input" rows="2" aria-label="攻略文本" placeholder="例如：${GUIDE_EXAMPLE}" ${ready ? "" : "disabled"}>${escapeHtml(state.quickFactorText)}</textarea>
+      <div id="recognition-feedback" aria-live="polite">${ready ? renderRecognitionPreview() : "因子识别暂不可用，请返回手选。"}</div>
     </div>`;
-  }
-
-  function renderSelectionMethod() {
-    return `<div class="selection-method">
-      <label class="smart-recognition-option">${ICONS.scan}<span>智能识别攻略文本</span>
-        <input id="smart-recognition-toggle" type="checkbox" aria-controls="smart-recognition-panel" aria-describedby="recognition-mode-help" ${state.smartRecognitionEnabled ? "checked" : ""}>
-      </label>
-      <p id="recognition-mode-help" class="sr-only">勾选后可粘贴攻略或 OCR 文本，不勾选时从下方目录逐项选择。</p>
-    </div>
-    ${renderRecognitionNotice()}
-    ${state.smartRecognitionEnabled ? `<div class="smart-recognition-panel" id="smart-recognition-panel">${renderQuickRecognizer()}</div>` : ""}`;
   }
 
   function renderConfigurator() {
@@ -1134,119 +1219,187 @@
     const searchLabel = activeWhiteSubtype ? `白因子·${activeWhiteSubtype.name}` : meta.name;
     const searchExamples = activeWhiteSubtype?.examples || meta.examples;
     return `
-      ${renderSelectionMethod()}
       <div class="factor-tabs" role="tablist" aria-label="因子颜色">${state.colorOrder.map((colorId) => {
         const tabMeta = COLOR_META[colorId];
-        return `<button type="button" role="tab" aria-selected="${state.activeColor === colorId}" class="factor-tab ${state.activeColor === colorId ? "active" : ""}" data-tab="${colorId}" style="--factor-color:${tabMeta.color};--factor-soft:${tabMeta.soft}">${tabMeta.name.replace("因子", "")}</button>`;
+        return `<button type="button" role="tab" aria-selected="${state.activeColor === colorId}" class="factor-tab ${state.activeColor === colorId ? "active" : ""}" data-tab="${colorId}" style="--factor-color:${tabMeta.color};--factor-soft:${tabMeta.soft}">
+          <span class="tab-dot" aria-hidden="true"></span><span class="color-label">${tabMeta.name}</span>
+        </button>`;
       }).join("")}</div>
       <div style="--factor-color:${meta.color};--factor-soft:${meta.soft}">
         ${renderSubtypeTabs()}
         <div class="search-field">${ICONS.search}<input class="search-input" id="factor-search" type="search" value="${escapeHtml(state.factorQuery)}" placeholder="搜索${searchLabel}，如${searchExamples}" aria-label="搜索${searchLabel}，示例：${searchExamples}" autocomplete="off" ${state.loadingFactors ? "disabled" : ""}></div>
         <div class="catalog-shell" id="catalog-shell">${renderFactorCatalog()}</div>
-        ${renderSelectedForColor(state.activeColor)}
       </div>`;
   }
 
-  function renderBreakdown(item) {
-    return state.colorOrder.map((colorId) => {
-      const value = item.breakdown[colorId];
-      if (!value) return "";
-      const meta = COLOR_META[colorId];
-      return `<div class="breakdown-item" style="--factor-color:${meta.color};--factor-soft:${meta.soft}"><b>${value.score.toFixed(1)}</b><span>${meta.name.replace("因子", "")} 达标 ${value.satisfied}/${value.requested}</span></div>`;
-    }).join("");
-  }
+  function renderResultFactors(item, index, id) {
+    const required = f => f.tier === ranking.REQUIRED_TIER;
+    const collapsible = f => f.colorId === "green" || f.colorId === "white";
+    const requestedKeys = new Set(item.matches.map(m => ranking.factorKey(m.type, m.num)));
+    const others = ranking.summarizeCandidateFactors(item.candidate)
+      .filter(f => !requestedKeys.has(ranking.factorKey(f.type, f.num)))
+      .sort((a, b) => a.type - b.type || a.name.localeCompare(b.name, "zh-CN"));
 
-  function renderResultFactors(item) {
-    const requestedKeys = new Set(
-      item.matches.map((match) => ranking.factorKey(match.type, match.num))
-    );
-    const requestedBlueRed = [];
-    const requestedOther = [];
-    for (const match of item.matches) {
-      const matchMeta = factorVisualMeta(match);
-      const matchName = match.virtualGold ? `${match.name} → ${match.lowerSkillName}` : match.name;
-      const chip = `<span class="match-chip selected-factor ${match.meetsThreshold ? "" : "shortfall"}" style="--factor-color:${matchMeta.color};--factor-soft:${matchMeta.soft}">${match.tier === ranking.REQUIRED_TIER ? "必需 · " : ""}${escapeHtml(matchName)} · 家系 ${match.stars}★ · 本体 ${match.selfStars}★${match.meetsThreshold ? "" : " · 未达标"}</span>`;
-      if (match.colorId === "blue" || match.colorId === "red") requestedBlueRed.push(chip);
-      else requestedOther.push(chip);
+    function factorName(f) {
+      return f.virtualGold ? `${f.name} → ${f.lowerSkillName}` : f.name;
     }
 
-    const typeOrder = new Map([1, 2, 3, 4, 5, 6].map((type, index) => [type, index]));
-    const unrequested = ranking.summarizeCandidateFactors(item.candidate)
-      .filter((factor) => !requestedKeys.has(ranking.factorKey(factor.type, factor.num)))
-      .sort((left, right) =>
-        (typeOrder.get(left.type) ?? 99) - (typeOrder.get(right.type) ?? 99)
-        || left.name.localeCompare(right.name, "zh-CN")
-      );
-    const renderUnrequestedChip = (factor) => {
-      const factorMeta = factorVisualMeta(factor);
-      const factorName = state.factorCatalogNames.get(ranking.factorKey(factor.type, factor.num)) || factor.name;
-      return `<span class="match-chip other-factor" title="该种马的${factorMeta.name}" style="--factor-color:${factorMeta.color};--factor-soft:${factorMeta.soft}">${escapeHtml(factorName)} · 家系 ${factor.stars}★ · 本体 ${factor.selfStars}★</span>`;
-    };
-    const unrequestedBlueRed = unrequested
-      .filter((factor) => factor.colorId === "blue" || factor.colorId === "red")
-      .map(renderUnrequestedChip);
-    const additional = unrequested
-      .filter((factor) => factor.colorId !== "blue" && factor.colorId !== "red")
-      .map(renderUnrequestedChip);
-    const primary = [...requestedBlueRed, ...unrequestedBlueRed, ...requestedOther];
-    return `${primary.length ? `<div class="result-factor-group primary-factors"><div class="result-factor-label"><b>蓝红及筛选因子</b><span>${primary.length} 项，置顶展示</span></div><div class="factor-chip-list">${primary.join("")}</div></div>` : ""}
-      ${additional.length ? `<div class="result-factor-group other-factors"><div class="result-factor-label"><b>该种马其他因子</b><span>${additional.length} 项，全部展示</span></div><div class="factor-chip-list">${additional.join("")}</div></div>` : ""}`;
+    function requiredLabel(content) {
+      return `<b class="required-tag">必需</b><span class="required-name">${content}</span>`;
+    }
+
+    function chip(factor, selected) {
+      const meta = factorVisualMeta(factor);
+      const name = selected ? factorName(factor)
+        : state.factorCatalogNames.get(ranking.factorKey(factor.type, factor.num)) || factor.name;
+      const isRequired = selected && required(factor);
+      const gaps = [];
+      if (selected && !factor.meetsTotalThreshold) gaps.push(`家系差${factor.minStars - factor.stars}★`);
+      if (selected && !factor.meetsSelfThreshold) gaps.push(`本体差${factor.minSelfStars - factor.selfStars}★`);
+      const info = `${isRequired ? "必需" : selected ? "已选" : meta.name} · ${name} · 家系 ${factor.stars}★ · 本体 ${factor.selfStars}★`;
+      const self = factor.selfStars || (selected && factor.minSelfStars) ? `(本体${factor.selfStars})` : "";
+      const content = `${escapeHtml(name)} ${factor.stars}★${self}${gaps.length ? `<strong>${gaps.join(" · ")}</strong>` : ""}`;
+      const kind = selected ? "selected-factor" : collapsible(factor) ? "other-factor extra-factor" : "other-factor";
+      const classes = `${kind}${isRequired ? " required-factor" : ""}${gaps.length ? " shortfall" : ""}`;
+      return `<span class="match-chip ${classes}" style="--factor-color:${meta.color};--factor-soft:${meta.soft}" title="${escapeHtml(info)}">${isRequired ? requiredLabel(content) : content}</span>`;
+    }
+
+    // Keep blue/red and all requested factors above the divider. Both
+    // sections use the same color order, with gold scenarios next to white.
+    const pinned = [];
+    const primary = { blue: [], red: [], green: [], scenario: [], white: [] };
+    const extras = { green: [], scenario: [], white: [] };
+    const groupKey = f => f.subtype === "剧本" ? "scenario" : f.colorId;
+    for (const f of item.matches) {
+      const group = required(f) ? pinned : primary[groupKey(f)];
+      group.push(chip(f, true));
+    }
+    const missing = [];
+    for (const f of item.misses) {
+      const name = escapeHtml(factorName(f));
+      if (required(f)) {
+        pinned.push(`<span class="missing-chip required-factor">${requiredLabel(name + " · 未找到")}</span>`);
+      } else {
+        missing.push(`<span class="missing-chip">${name}</span>`);
+      }
+    }
+    // If only one of the white subgroups has selections, show it first.
+    const whiteGroups = primary.white.length && !primary.scenario.length
+      ? ["white", "scenario"] : ["scenario", "white"];
+    for (const f of others) {
+      const section = collapsible(f) ? extras : primary;
+      section[groupKey(f)].push(chip(f, false));
+    }
+    const order = state.resultContext.colorOrder.flatMap(color => color === "white" ? whiteGroups : color);
+    const byColor = section => order.map(key => section[key]?.join("")).join("");
+    const main = pinned.join("") + byColor(primary);
+    const extra = byColor(extras);
+    const missingTitle = missing.length < item.misses.length ? "其他缺项" : "未找到的目标因子";
+    const expanded = !state.resultContext.collapsedIds.has(id);
+    return `${main ? `<div class="factor-chip-list primary-factors">${main}</div>` : ""}
+      ${missing.length ? `<h4 class="missing-title">${missingTitle} · ${missing.length}</h4><div class="factor-chip-list">${missing.join("")}</div>` : ""}
+      ${extra ? `<button type="button" class="detail-toggle" aria-expanded="${expanded}" aria-controls="extras-${index}"><span class="detail-title">其他因子</span><span class="detail-action">${expanded ? "收起" : "展开"}</span>${ICONS.down}</button>
+        <div class="factor-chip-list result-details" id="extras-${index}"${expanded ? "" : " hidden"}>${extra}</div>` : ""}`;
   }
 
-  function renderResults() {
+  function renderResults(count = state.results.length) {
     if (!state.results.length) return "";
     return `
       <section class="section" id="results-section">
-        <div class="results-head"><div><h2>推荐列表</h2><p class="helper">综合分仅用于本次偏好内的相对排序。</p></div><div class="result-count">共 ${state.resultTotal} 位候选</div></div>
-        <div class="result-list">${state.results.map((item, index) => {
-          const candidate = item.candidate || {};
-          const hero = candidate.hero_card || {};
-          const id = String(candidate.role_id || "未知");
-          const heroName = String(hero.name || hero.card_name || "").trim();
-          const displayName = heroName || `ID ${id}`;
-          const resultMeta = [
-            heroName ? `ID ${id}` : "",
-            `${Number(hero.win_race_count || 0)} 胜`,
-            `双门槛达标 ${item.satisfiedCount}/${item.requestedCount}`,
-            item.requiredRequestedCount ? `必需达标 ${item.requiredSatisfiedCount}/${item.requiredRequestedCount}` : ""
-          ].filter(Boolean).join(" · ");
-          const image = hero.icon_url || "";
-          const parentImages = [hero.icon_url_f || "", hero.icon_url_m || ""];
-          const totalShortfallCount = item.matches.filter((match) => !match.meetsTotalThreshold).length;
-          const selfShortfallCount = item.matches.filter((match) => !match.meetsSelfThreshold).length;
-          return `<article class="result-card">
-            <div class="result-top">
-              <div class="hero-family">
-                ${image ? `<img class="hero-image" src="${escapeHtml(image)}" alt="${escapeHtml(displayName)}头像" loading="lazy">` : '<div class="hero-image" aria-hidden="true"></div>'}
-                <div class="parent-images">${parentImages.map((parentImage, parentIndex) => parentImage
-                  ? `<img class="parent-image" src="${escapeHtml(parentImage)}" alt="父辈${parentIndex + 1}头像" loading="lazy">`
-                  : '<div class="parent-image" aria-hidden="true"></div>'
-                ).join("")}</div>
-              </div>
-              <div><div class="result-name">${escapeHtml(displayName)}</div><div class="result-meta">${escapeHtml(resultMeta)}</div></div>
-              <div class="score"><div class="score-value">${item.score.toFixed(1)}</div><div class="score-label">综合匹配</div></div>
-            </div>
-            <div class="score-track" role="progressbar" aria-label="综合匹配" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${item.score.toFixed(1)}"><div class="score-fill" style="width:${Math.max(0, Math.min(100, item.score))}%"></div></div>
-            <div class="breakdown">${renderBreakdown(item)}</div>
-            <div class="match-list">${renderResultFactors(item)}</div>
-            <div class="result-actions"><span class="scope-note">第 ${index + 1} 名 · 缺少 ${item.misses.length} 项 · 家系不足 ${totalShortfallCount} 项 · 本体不足 ${selfShortfallCount} 项</span><button class="copy-button" type="button" data-copy-id="${escapeHtml(id)}">${ICONS.copy}复制 ID</button></div>
-          </article>`;
-        }).join("")}</div>
+        <div class="results-heading"><h2>推荐列表</h2><span class="result-count">${state.resultContext?.live ? "搜索中 · 分批更新" : `共 ${state.resultTotal} 位候选`}</span></div>
+        ${state.resultContext?.partial ? '<p class="status error">搜索中断，仅展示已取得的部分结果。</p>' : ""}
+        <p id="results-stale" class="status" hidden>搜索条件已变更，以下仍为上次结果。</p>
+        <div class="result-list">${renderResultCards(0, count)}</div>
       </section>`;
   }
 
-  // Result arrays are replaced on search/reset/undo. Only color order also
-  // affects the displayed breakdown. Editing the form must not recreate cards.
+  function renderResultCards(start, end) {
+    const { requiredRequestedCount, requestedCount } = state.results[0];
+    const onlyRequired = requiredRequestedCount > 0 && requiredRequestedCount === requestedCount;
+    const scoreLabel = onlyRequired ? "必需达标率" : requiredRequestedCount ? "偏好分" : "综合匹配";
+    return state.results.slice(start, end).map((item, offset) => {
+      const index = start + offset;
+      const candidate = item.candidate;
+      const hero = candidate.hero_card || {};
+      const id = String(candidate.role_id || "未知");
+      const image = hero.icon_url || "";
+      const displayName = String(hero.name || hero.card_name || "").trim()
+        || (image && state.roles.find(role => role.icon_url === image)?.name) || "本体";
+      const parentImages = [hero.icon_url_f || "", hero.icon_url_m || ""];
+      const requiredOK = item.requiredSatisfiedCount === item.requiredRequestedCount;
+      return `<article class="result-card" data-index="${index}">
+        <div class="result-banner">
+          <span class="rank-bib" aria-label="第 ${index + 1} 名">${index + 1}</span>
+          <span class="result-id">ID ${escapeHtml(id)}</span>
+          <button class="copy-button" type="button" data-copy-id="${escapeHtml(id)}">${ICONS.copy}复制 ID</button>
+        </div>
+        <div class="result-top">
+          <div class="hero-family">
+            ${image ? `<img class="hero-image" src="${escapeHtml(image)}" alt="${escapeHtml(displayName)}头像" loading="lazy">` : '<div class="hero-image" aria-hidden="true"></div>'}
+            <div class="parent-images">${parentImages.map((parentImage, parentIndex) => parentImage
+              ? `<img class="parent-image" src="${escapeHtml(parentImage)}" alt="父辈${parentIndex + 1}头像" loading="lazy">`
+              : '<div class="parent-image" aria-hidden="true"></div>'
+            ).join("")}</div>
+          </div>
+          <div class="result-identity">
+            <div class="result-name">${escapeHtml(displayName)} <span>${Number(hero.win_race_count || 0)} 胜</span></div>
+            <div class="result-meta">
+              ${requiredRequestedCount ? `<b class="required-status ${requiredOK ? "met" : "unmet"}">必需达标 ${item.requiredSatisfiedCount}/${requiredRequestedCount}</b>` : ""}
+              ${onlyRequired ? "" : `<span>总达标 ${item.satisfiedCount}/${requestedCount}</span>`}
+            </div>
+          </div>
+          <div class="score"><div class="score-value">${item.score.toFixed(1)}${onlyRequired ? "%" : ""}</div><div class="score-label">${scoreLabel}</div></div>
+        </div>
+        ${renderResultFactors(item, index, id)}
+      </article>`;
+    }).join("");
+  }
+
+  function handleResultClick(event) {
+    const toggle = event.target.closest(".detail-toggle");
+    if (!toggle) return copyResultId(event);
+    const card = toggle.closest(".result-card");
+    const id = String(state.results[Number(card.dataset.index)].candidate.role_id);
+    const details = card.querySelector(".result-details");
+    details.hidden = !details.hidden;
+    toggle.setAttribute("aria-expanded", String(!details.hidden));
+    toggle.querySelector(".detail-action").textContent = details.hidden ? "展开" : "收起";
+    // A live update can move this friend to a different rank.
+    if (details.hidden) state.resultContext.collapsedIds.add(id);
+    else state.resultContext.collapsedIds.delete(id);
+  }
+
+  // Edits to the form do not change the results of the previous search.
   let renderedResults = null;
-  let renderedOrder = "";
   let controlsDirty = true;
 
+  function appendResultCards(card) {
+    const list = card.parentElement;
+    if (!list || !elements.results.contains(card) || list.lastElementChild !== card ||
+        renderedResults !== state.results || elements.cardCount >= state.results.length) return;
+    elements.cardObserver?.disconnect();
+    const end = Math.min(elements.cardCount + CARD_BATCH_SIZE, state.results.length);
+    list.insertAdjacentHTML("beforeend", renderResultCards(elements.cardCount, end));
+    elements.cardCount = end;
+    if (end < state.results.length) elements.cardObserver?.observe(list.lastElementChild);
+  }
+
   function refreshResults() {
-    const order = state.colorOrder.join(",");
-    if (renderedResults === state.results && renderedOrder === order) return;
-    elements.results.innerHTML = renderResults();
+    if (renderedResults === state.results) return;
+    elements.cardObserver?.disconnect();
+    // Retain the extent already browsed during a live refresh or a reopen.
+    // A fresh search clears the list first, resetting the initial batch.
+    const total = state.results.length;
+    elements.cardCount = typeof IntersectionObserver === "undefined" ? total :
+      Math.min(total, Math.max(CARD_BATCH_SIZE, elements.cardCount || 0));
+    elements.results.innerHTML = renderResults(elements.cardCount);
     renderedResults = state.results;
-    renderedOrder = order;
+    if (elements.cardCount < total) {
+      elements.cardObserver ??= new IntersectionObserver(entries => {
+        for (const entry of entries) if (entry.isIntersecting) appendResultCards(entry.target);
+      }, { root: elements.body, rootMargin: "0px 0px 1000px 0px" });
+      elements.cardObserver.observe(elements.results.querySelector(".result-list").lastElementChild);
+    }
     if (restoreSeedScroll) {
       elements.body.scrollTop = lastSeedScroll;
       restoreSeedScroll = false;
@@ -1268,55 +1421,66 @@
     refreshSeedTab();
   }
 
+  function qualityHelp() {
+    return state.highQuality
+      ? `高质量搜索固定每组 ${ranking.MAX_SEARCH_DEPTH} 页，会补查关键组合和靠后的因子，耗时更长。搜索中可随时停止并保留结果。`
+      : `普通搜索每组最多 ${state.depth} 页。开启高质量搜索会切换到 ${ranking.MAX_SEARCH_DEPTH} 页，关闭后恢复当前页数。`;
+  }
+
   function renderControls() {
-    const selectedCount = state.selected.size;
-    const hasRecognitionWork = Boolean(
-      state.recognitionBatches.length || state.recognition || state.quickFactorText.trim()
-    );
+    const roleCount = state.selectedRoleIds.size;
+    const roleAction = state.rolesCollapsed ? "展开角色目录" : "收起角色目录";
     const showRules = shadow.getElementById("factor-rules")?.open;
-    const selectedNames = state.roles.filter(role => state.selectedRoleIds.has(String(role.card_id))).map(role => role.name);
     elements.controls.inert = state.loadingRoles || state.loadingFactors;
     elements.controls.innerHTML = `
       <section class="section">
         <div class="section-head">
           <h2>选择角色</h2>
           <div class="selected-role-summary">
-            ${selectedNames.length ? `<span title="${escapeHtml(selectedNames.join("、"))}">已选 ${selectedNames.length} · ${escapeHtml(selectedNames.slice(0,3).join("、"))}</span>
-              <button class="clear-roles" id="clear-roles" type="button" aria-label="清空角色">清空</button>` : "可多选，留空搜索全部"}
+            <span aria-live="polite" title="可多选，留空搜索全部">${roleCount ? `已选 ${roleCount} 位` : "不限角色"}</span>
+            ${roleCount ? '<button class="clear-roles" id="clear-roles" type="button" aria-label="清空角色">清空</button>' : ""}
+            <button type="button" id="role-toggle" aria-controls="role-area" aria-expanded="${!state.rolesCollapsed}" title="${roleAction}" aria-label="${roleAction}">${state.rolesCollapsed ? ICONS.down : ICONS.up}</button>
           </div>
         </div>
-        ${state.loadingRoles ? '<div class="loading-line" aria-label="正在加载角色目录"></div>' : renderRoleSelector()}
+        <div id="role-area" class="${state.rolesCollapsed ? "chosen-roles" : ""}">${state.loadingRoles ? '<div class="loading-line" aria-label="正在加载角色目录"></div>' : renderRoleSelector()}</div>
       </section>
       <section class="section">
         <div class="section-head"><h2>颜色优先级</h2>
-          <span class="sort-note" title="数字越小越优先。同分时按此顺序比较。">拖动或点击箭头排序</span>
+          <span class="sort-note" title="数字越小越优先。同分时按此顺序比较。">拖动排序或点双箭头交换</span>
         </div>
-        <ol class="priority-list" id="priority-list">${renderColorOrder()}</ol>
+        <div class="priority-list" id="priority-list" role="group" aria-label="颜色优先级，从左至右依次降低">${renderColorOrder()}</div>
       </section>
-      <section class="section">
+      <section class="section factor-section">
         <div class="section-head">
           <h2>因子与星级</h2>
-          <div class="section-head-actions"><span class="badge">已选 ${selectedCount} 项</span>${selectedCount || hasRecognitionWork ? '<button class="reset-factors" id="reset-factors" type="button">重置因子</button>' : ""}</div>
+          <button type="button" class="toggle-guide" id="toggle-guide">${state.guideOpen ? ICONS.back + "返回手选" : ICONS.clipboard + "粘贴攻略"}</button>
         </div>
+        ${state.loadingFactors ? '<div class="loading-line" aria-label="正在加载因子目录"></div>'
+          : state.guideOpen ? renderQuickRecognizer() : renderConfigurator()}
+        <div id="selected-factors">${renderSelectedFactors()}</div>
         <details class="rules" id="factor-rules" ${showRules ? "open" : ""}>
           <summary>星级与评分规则</summary>
-          <p class="helper">星级均为最低门槛。本体 0★ 表示本体可以没有该因子。蓝、红因子须同时达到家系和本体门槛才能得分。四类因子均可设为“必需”，未达双门槛时不算合格。</p>
+          <p class="helper">新因子默认家系 1★、本体 0★。星级均为最低门槛。本体 0★ 表示本体可以没有该因子。蓝、红因子须同时达到家系和本体门槛才能得分。四类因子均可设为“必需”，未达双门槛时不算合格。</p>
         </details>
-        ${state.loadingFactors ? '<div class="loading-line" aria-label="正在加载因子目录"></div>' : renderConfigurator()}
       </section>
       <section class="section">
         <div class="section-head"><h2>搜索范围</h2></div>
         <div class="settings">
-          <label class="field-label">每组候选页数<select class="select" id="depth"><option value="2" ${state.depth === 2 ? "selected" : ""}>2 页 · 最多 40 位（推荐）</option><option value="3" ${state.depth === 3 ? "selected" : ""}>3 页 · 最多 60 位</option><option value="4" ${state.depth === 4 ? "selected" : ""}>4 页 · 最多 80 位</option><option value="5" ${state.depth === 5 ? "selected" : ""}>5 页 · 最多 100 位</option></select></label>
-          <label class="field-label">可借状态<span class="toggle"><input id="filter-full" type="checkbox" ${state.filterFull ? "checked" : ""}>过滤关注人数已满</span></label>
-          <label class="field-label">候选缓存<span class="toggle"><input id="force-refresh" type="checkbox" ${state.forceRefresh ? "checked" : ""}>本次强制刷新</span></label>
+          <label class="scope-page">每组候选页数<select class="select" id="depth" aria-describedby="quality-help" ${state.highQuality ? "disabled" : ""}>${renderDepthOptions(effectiveDepth())}</select></label>
+          <label class="toggle"><input id="high-quality" type="checkbox" aria-describedby="quality-help" ${state.highQuality ? "checked" : ""}>高质量搜索</label>
+          <label class="toggle"><input id="filter-full" type="checkbox" ${state.filterFull ? "checked" : ""}>过滤关注人数已满</label>
         </div>
+        <p class="helper" id="quality-help" role="status">${qualityHelp()}</p>
       </section>`;
     bindRenderedEvents();
   }
 
   function updateActionBar() {
-    elements.status.textContent = state.status;
+    const stale = state.resultContext && state.resultContext.signature !== JSON.stringify(preferenceDocument());
+    const notice = shadow.getElementById("results-stale");
+    if (notice) notice.hidden = !stale;
+    elements.status.textContent = stale && state.statusKind !== "error"
+      ? "条件已变更，请重新搜索以更新结果。" : state.status;
     elements.status.className = `status ${state.statusKind}`;
     const remainingCooldown = cooldownSeconds();
     elements.searchButton.disabled = state.busy
@@ -1324,99 +1488,74 @@
       || state.loadingRoles
       || !state.selected.size
       || remainingCooldown > 0;
-    elements.searchButton.textContent = state.busy
+    elements.searchLabel.textContent = state.busy
       ? "正在汇总并评分…"
       : remainingCooldown > 0 ? `请稍候 ${remainingCooldown} 秒` : "开始寻找合适种马";
+    elements.searchButton.hidden = state.busy;
+    elements.stopButton.hidden = !state.busy;
     scheduleCooldownRender();
   }
 
-  function moveColor(colorId, delta) {
-    const current = state.colorOrder.indexOf(colorId);
-    const next = Math.min(state.colorOrder.length - 1, Math.max(0, current + delta));
-    if (current === next) return;
-    const order = [...state.colorOrder];
-    order.splice(current, 1);
-    order.splice(next, 0, colorId);
-    state.colorOrder = order;
+  function moveColor(from, to) {
+    const source = state.colorOrder[from];
+    const target = state.colorOrder[to];
+    if (!source || !target || source === target) return;
+    // Dropping on either half of a color always lands at its numbered position.
+    state.colorOrder = ranking.reorderColor(state.colorOrder, source, target, from < to ? "after" : "before");
     savePreferences();
     render();
+    shadow.querySelector(`.priority-item[data-color="${source}"]`)?.focus({ preventScroll:true });
   }
 
   function bindPriorityDrag(list) {
-    let draggedColor = null;
-    let dropTarget = null;
-    let dropPlacement = "before";
+    const items = [...list.querySelectorAll(".priority-item")];
+    let drag = null;
 
-    function clearDropIndicators() {
-      list.querySelectorAll(".drop-before,.drop-after").forEach((item) => {
-        item.classList.remove("drop-before", "drop-after");
+    list.addEventListener("click", (event) => {
+      const swap = event.target.closest("[data-swap]");
+      if (!swap) return;
+      const index = Number(swap.dataset.swap);
+      moveColor(index, index + 1);
+      shadow.querySelector(`[data-swap="${index}"]`)?.focus({ preventScroll:true });
+    });
+    list.addEventListener("keydown", (event) => {
+      const from = items.indexOf(event.target);
+      if (from < 0 || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+      event.preventDefault();
+      moveColor(from, from + (event.key === "ArrowLeft" ? -1 : 1));
+    });
+    function destination(event) {
+      const rect = list.getBoundingClientRect();
+      if (event.clientY < rect.top - 16 || event.clientY > rect.bottom + 16 ||
+          event.clientX < rect.left - 16 || event.clientX > rect.right + 16) return -1;
+      const distances = items.map(item => {
+        const box = item.getBoundingClientRect();
+        return Math.abs(event.clientX - box.left - box.width / 2);
       });
-      dropTarget = null;
+      return distances.indexOf(Math.min(...distances));
     }
-
-    function resolveDrop(event) {
-      const horizontal = getComputedStyle(list).gridTemplateColumns.trim().split(/\s+/).length > 1;
-      if(horizontal) {
-        const candidates = [...list.querySelectorAll('.priority-item')].filter(c=>c.dataset.color!==draggedColor);
-        let item=event.target.closest('.priority-item');
-        if(!item || item.dataset.color===draggedColor) item=candidates.sort((a,b)=>{
-          const distance=c=>{const r=c.getBoundingClientRect();return Math.hypot(event.clientX-r.left-r.width/2,event.clientY-r.top-r.height/2)};
-          return distance(a)-distance(b);
-        })[0];
-        if(!item)return null;
-        const r=item.getBoundingClientRect();
-        return {item,target:item.dataset.color,placement:event.clientX>=r.left+r.width/2?'after':'before'};
-      }
-      let item = event.target.closest(".priority-item");
-      if (!item || item.dataset.color === draggedColor) {
-        const candidates = [...list.querySelectorAll(".priority-item")]
-          .filter((candidate) => candidate.dataset.color !== draggedColor);
-        item = candidates.find((candidate) => event.clientY < candidate.getBoundingClientRect().top + candidate.getBoundingClientRect().height / 2)
-          || candidates[candidates.length - 1];
-      }
-      if (!item) return null;
-      const rect = item.getBoundingClientRect();
-      return {
-        item,
-        target: item.dataset.color,
-        placement: event.clientY >= rect.top + rect.height / 2 ? "after" : "before"
-      };
+    function finishDrag(event) {
+      if (drag?.pointer !== event.pointerId) return;
+      const { from, moved } = drag;
+      drag = null;
+      items.forEach(item => item.classList.remove("dragging", "destination"));
+      if (moved && event.type === "pointerup") moveColor(from, destination(event));
     }
-
-    list.addEventListener("dragstart", (event) => {
-      const item = event.target.closest(".priority-item");
-      if (!item) return;
-      draggedColor = item.dataset.color;
-      item.classList.add("dragging");
-      event.dataTransfer.effectAllowed = "move";
-      event.dataTransfer.setData("text/plain", draggedColor);
+    list.addEventListener("pointerdown", (event) => {
+      const from = items.indexOf(event.target.closest(".priority-item"));
+      if (from < 0 || event.button !== 0 || !event.isPrimary) return;
+      drag = { from, pointer:event.pointerId, start:event.clientX, moved:false };
+      list.setPointerCapture(event.pointerId);
     });
-    list.addEventListener("dragend", (event) => {
-      event.target.closest(".priority-item")?.classList.remove("dragging");
-      clearDropIndicators();
-      draggedColor = null;
+    list.addEventListener("pointermove", (event) => {
+      if (drag?.pointer !== event.pointerId) return;
+      if (!drag.moved && Math.abs(event.clientX - drag.start) < 4) return;
+      drag.moved = true;
+      const to = destination(event);
+      items[drag.from].classList.add("dragging");
+      items.forEach((item, index) => item.classList.toggle("destination", index === to && index !== drag.from));
     });
-    list.addEventListener("dragover", (event) => {
-      if (!draggedColor) return;
-      event.preventDefault();
-      const resolved = resolveDrop(event);
-      clearDropIndicators();
-      if (!resolved) return;
-      dropTarget = resolved.target;
-      dropPlacement = resolved.placement;
-      resolved.item.classList.add(resolved.placement === "after" ? "drop-after" : "drop-before");
-      event.dataTransfer.dropEffect = "move";
-    });
-    list.addEventListener("drop", (event) => {
-      event.preventDefault();
-      const source = draggedColor || event.dataTransfer.getData("text/plain");
-      const resolved = dropTarget ? { target: dropTarget, placement: dropPlacement } : resolveDrop(event);
-      clearDropIndicators();
-      if (!resolved?.target || !source || resolved.target === source) return;
-      state.colorOrder = ranking.reorderColor(state.colorOrder, source, resolved.target, resolved.placement);
-      savePreferences();
-      render();
-    });
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) list.addEventListener(type, finishDrag);
   }
 
   function updateFactorCatalog(query) {
@@ -1438,73 +1577,67 @@
   }
 
   function invalidateFactorImportUndo() {
-    if (!state.importUndo) return;
+    if (!state.importUndo && !state.recognitionNotice) return;
     state.importUndo = null;
     state.recognitionNotice = null;
     shadow.getElementById("recognition-notice")?.remove();
   }
 
+  function refreshRecognitionPreview() {
+    const feedback = shadow.getElementById("recognition-feedback");
+    if (feedback) feedback.innerHTML = renderRecognitionPreview();
+  }
+
+  function cancelRecognition() {
+    clearTimeout(recognitionTimer);
+    recognitionTimer = null;
+  }
+
   function recognizeQuickFactorText() {
-    const input = shadow.getElementById("bulk-factor-input");
-    state.quickFactorText = String(input?.value || state.quickFactorText || "");
-    if (!state.importUndo) state.recognitionNotice = null;
-    if (!recognizer?.buildCatalogIndex || !state.factors.length) {
-      state.recognition = null;
-      state.recognitionNotice = { kind: "error", message: "因子识别器尚未就绪，请刷新页面后重试。" };
-      render();
-      return;
-    }
+    cancelRecognition();
+    if (!state.quickFactorText.trim()) return;
     try {
-      // Most searches use the manual catalog, so build the OCR index only on first use.
+      // Only build the text index when the player first uses the guide.
       state.factorIndex ??= recognizer.buildCatalogIndex(state.factors, {
         aliases: traditionalNameMap?.buildAliases?.(state.factors) || []
       });
       state.recognition = recognizer.recognizeFactorText(state.quickFactorText, state.factorIndex);
     } catch (error) {
-      state.recognition = null;
-      state.recognitionNotice = { kind: "error", message: error instanceof Error ? error.message : String(error) };
+      state.recognition = { canApply:false, errors:[error instanceof Error ? error.message : String(error)] };
     }
-    render();
-    setTimeout(() => {
-      const apply = shadow.getElementById("stage-factor-recognition");
-      const target = apply && !apply.disabled
-        ? apply
-        : shadow.getElementById("recognition-problems") || shadow.getElementById("bulk-factor-input");
-      target?.focus();
-      shadow.getElementById("recognition-feedback")?.scrollIntoView({ block: "nearest" });
-    }, 0);
+    refreshRecognitionPreview();
+  }
+
+  function updateGuideText(text, composing = false) {
+    cancelRecognition();
+    if (!state.importUndo && state.recognitionNotice) invalidateFactorImportUndo();
+    state.quickFactorText = text;
+    // Invalidate an earlier paste immediately, before the next preview is ready.
+    state.recognition = null;
+    refreshRecognitionPreview();
+    if (text.trim() && !composing) recognitionTimer = setTimeout(recognizeQuickFactorText, 180);
   }
 
   function stageRecognizedFactors() {
-    const result = state.recognition;
-    const resolved = Array.isArray(result?.resolved) ? result.resolved : [];
-    if (!result?.canApply || !resolved.length || (result.errors || []).length) return;
-    state.recognitionBatches.push({
-      resolved: resolved.map((item) => ({ ...item, factor: { ...(item.factor || item) } }))
-    });
-    state.recognition = null;
-    state.quickFactorText = "";
-    state.recognitionNotice = {
-      kind: "success",
-      message: `已加入第 ${state.recognitionBatches.length} 段；可以继续粘贴，或应用全部待导入因子。`
-    };
-    render();
-    setTimeout(() => shadow.getElementById("bulk-factor-input")?.focus(), 0);
+    if (!currentRecognitionReady()) return;
+    state.recognitionBatches.push({ resolved: state.recognition.resolved });
+    const input = shadow.getElementById("bulk-factor-input");
+    input.value = "";
+    updateGuideText("");
+    input.focus();
   }
 
   function clearPendingRecognition() {
-    const count = mergeRecognitionItems().length;
     state.recognitionBatches = [];
-    state.recognition = null;
-    state.recognitionNotice = count
-      ? { kind: "success", message: `已清空 ${count} 个待导入因子，当前已选因子不受影响。` }
-      : null;
-    render();
-    setTimeout(() => shadow.getElementById("bulk-factor-input")?.focus(), 0);
+    const input = shadow.getElementById("bulk-factor-input");
+    input.value = "";
+    updateGuideText("");
+    input.focus();
   }
 
   function applyPendingRecognizedFactors() {
-    const resolved = mergeRecognitionItems();
+    if (state.quickFactorText.trim() && !currentRecognitionReady()) return;
+    const resolved = mergeRecognitionItems(state.recognition?.resolved);
     if (!resolved.length) return;
     const before = cloneSelectedMap();
     const tierByKey = plannedRecognitionTiers(resolved);
@@ -1512,22 +1645,9 @@
     let updated = 0;
     let unchanged = 0;
     for (const item of resolved) {
-      const factor = item.factor || item;
-      if (factor?.type === undefined || factor?.num === undefined) continue;
-      const key = ranking.factorKey(factor.type, factor.num);
+      const key = recognitionItemKey(item);
       const current = state.selected.get(key);
-      const next = {
-        ...factor,
-        tier: current
-          ? ranking.clampTier(current.tier, 1, true)
-          : tierByKey.get(key) ?? 1,
-        minStars: item.explicitTotal
-          ? ranking.clampFactorStars(item.minStars)
-          : current ? ranking.clampFactorStars(current.minStars) : 1,
-        minSelfStars: item.explicitSelf
-          ? ranking.clampSelfStars(item.minSelfStars)
-          : current ? ranking.clampSelfStars(current.minSelfStars) : ranking.DEFAULT_SELF_STARS
-      };
+      const next = recognizedSelection(item, tierByKey);
       if (!current) added += 1;
       else if (
         current.minStars !== next.minStars ||
@@ -1539,17 +1659,20 @@
     }
     const changed = added + updated;
     state.importUndo = changed ? { kind: "import", selected: before } : null;
-    const batchCount = state.recognitionBatches.length;
+    const batchCount = state.recognitionBatches.length + (state.recognition ? 1 : 0);
     state.recognitionBatches = [];
     state.recognition = null;
     state.quickFactorText = "";
+    state.guideOpen = false;
+    state.editingFactor = null;
     state.recognitionNotice = {
       kind: "success",
-      message: `已应用 ${batchCount} 段共 ${resolved.length} 项：新增 ${added}、更新 ${updated}${unchanged ? `、保持 ${unchanged}` : ""}。`
+      message: `已导入 ${batchCount > 1 ? batchCount + " 段共 " : ""}${resolved.length} 项，新增 ${added}、更新 ${updated}${unchanged ? `、保持 ${unchanged}` : ""}。`
     };
     savePreferences();
     render();
-    setTimeout(() => shadow.getElementById(state.importUndo ? "undo-factor-import" : "bulk-factor-input")?.focus(), 0);
+    shadow.getElementById("selected-factors")?.scrollIntoView({ block:"nearest" });
+    shadow.getElementById("undo-factor-import")?.focus({ preventScroll:true });
   }
 
   function undoRecognizedFactorImport() {
@@ -1557,8 +1680,10 @@
     const undo = state.importUndo;
     const undoKind = undo.kind;
     state.selected = cloneSelectedMap(undo.selected);
+    state.editingFactor = null;
     if (undoKind === "reset") {
       state.results = Array.isArray(undo.results) ? undo.results : [];
+      state.resultContext = undo.resultContext;
       state.resultTotal = undo.resultTotal ?? state.results.length;
       state.status = undo.status || "已恢复重置前的因子选择。";
       state.statusKind = undo.statusKind || "neutral";
@@ -1566,11 +1691,11 @@
     state.importUndo = null;
     state.recognitionNotice = {
       kind: "success",
-      message: undoKind === "reset" ? "已恢复重置前的因子选择。" : "已撤销上一次一键识别导入。"
+      message: undoKind === "reset" ? "已恢复重置前的因子选择。" : "已撤销上一次攻略导入。"
     };
     savePreferences();
     render();
-    setTimeout(() => shadow.getElementById(state.smartRecognitionEnabled ? "bulk-factor-input" : "factor-search")?.focus({ preventScroll:true }), 0);
+    setTimeout(() => shadow.getElementById(state.guideOpen ? "bulk-factor-input" : "factor-search")?.focus({ preventScroll:true }), 0);
   }
 
   function resetSelectedFactors() {
@@ -1583,12 +1708,16 @@
       kind: "reset",
       selected: before,
       results: state.results,
+      resultContext: state.resultContext,
       resultTotal: state.resultTotal,
       status: state.status,
       statusKind: state.statusKind
     } : null;
+    cancelRecognition();
+    state.editingFactor = null;
     state.selected.clear();
     state.results = [];
+    state.resultContext = null;
     state.resultTotal = 0;
     state.recognition = null;
     state.recognitionBatches = [];
@@ -1596,125 +1725,153 @@
     state.importUndo = undo;
     state.recognitionNotice = {
       kind: "success",
-      message: `已重置 ${clearedCount} 个已选因子${pendingCount ? `及 ${pendingCount} 个待导入因子` : ""}；角色、颜色顺序和搜索范围保持不变。`
+      message: `已重置 ${clearedCount} 个已选因子${pendingCount ? `及 ${pendingCount} 个待导入因子` : ""}。角色、颜色顺序和搜索范围保持不变。`
     };
     state.statusKind = "neutral";
-    state.status = clearedCount
-      ? "已清空因子选择；可以重新选择或撤销本次重置。"
-      : "已清空识别内容，可以重新输入。";
+    state.status = state.catalogStatus || "";
     savePreferences();
     render();
     setTimeout(() => shadow.getElementById(undo ? "undo-factor-import" : "bulk-factor-input")?.focus(), 0);
   }
 
-  function bindFactorTierDrag() {
-    const cards = [...shadow.querySelectorAll(".selected-card[draggable='true']")];
-    const blocks = [...shadow.querySelectorAll("[data-factor-tier]")];
+  function bindSelectedFactors(container) {
     let draggedKey = null;
-
-    function clearActiveBlocks() {
-      blocks.forEach((block) => block.classList.remove("factor-drop-active"));
+    function refresh(focusSelector) {
+      const scroll = shadow.getElementById("picked-list")?.scrollTop || 0;
+      container.innerHTML = renderSelectedFactors();
+      const list = shadow.getElementById("picked-list");
+      if (list) list.scrollTop = scroll;
+      if (focusSelector) container.querySelector(focusSelector)?.focus({ preventScroll:true });
     }
-
-    cards.forEach((card) => {
-      card.addEventListener("dragstart", (event) => {
-        if (event.target.closest("button,input,select")) {
-          event.preventDefault();
-          return;
-        }
-        draggedKey = card.dataset.key;
-        card.classList.add("dragging");
-        event.dataTransfer.effectAllowed = "move";
-        event.dataTransfer.setData("text/plain", draggedKey);
-      });
-      card.addEventListener("dragend", () => {
-        card.classList.remove("dragging");
-        clearActiveBlocks();
-        draggedKey = null;
-      });
+    function editFactor(key, field, value, focusSelector) {
+      const item = state.selected.get(key);
+      if (!item || item[field] === value) return;
+      invalidateFactorImportUndo();
+      item[field] = value;
+      savePreferences();
+      refresh(focusSelector);
+      if (state.guideOpen) refreshRecognitionPreview();
+    }
+    container.addEventListener("click", (event) => {
+      const button = event.target.closest("button");
+      if (!button) return;
+      if (button.id === "undo-factor-import") return undoRecognizedFactorImport();
+      if (button.id === "reset-factors") return resetSelectedFactors();
+      const { editFactor:key, removeFactor } = button.dataset;
+      if (key) {
+        state.editingFactor = state.editingFactor === key ? null : key;
+        refresh(`[data-edit-factor="${CSS.escape(key)}"]`);
+        shadow.getElementById("factor-editor")?.scrollIntoView({ block:"nearest" });
+      } else if (state.selected.has(removeFactor)) {
+        invalidateFactorImportUndo();
+        state.selected.delete(removeFactor);
+        state.editingFactor = null;
+        const scroll = shadow.getElementById("factor-catalog")?.scrollTop || 0;
+        updateFactorCatalog(state.factorQuery);
+        const catalog = shadow.getElementById("factor-catalog");
+        if (catalog) catalog.scrollTop = scroll;
+        savePreferences();
+        refresh("[data-edit-factor]");
+        refreshRecognitionPreview();
+        updateActionBar();
+      }
+    });
+    container.addEventListener("change", ({ target }) => {
+      const { totalStarKey, selfStarKey, tierKey } = target.dataset;
+      if (totalStarKey) editFactor(totalStarKey, "minStars", ranking.clampFactorStars(target.value), "[data-total-star-key]");
+      if (selfStarKey) editFactor(selfStarKey, "minSelfStars", ranking.clampSelfStars(target.value), "[data-self-star-key]");
+      if (tierKey) editFactor(tierKey, "tier", ranking.clampTier(target.value, 1, true), "[data-tier-key]");
     });
 
-    blocks.forEach((block) => {
-      block.addEventListener("dragover", (event) => {
-        if (!draggedKey) return;
-        event.preventDefault();
-        clearActiveBlocks();
-        block.classList.add("factor-drop-active");
-        event.dataTransfer.dropEffect = "move";
-      });
-      block.addEventListener("drop", (event) => {
-        event.preventDefault();
-        const key = draggedKey || event.dataTransfer.getData("text/plain");
-        const item = state.selected.get(key);
-        clearActiveBlocks();
-        if (!item) return;
-        const nextTier = ranking.clampTier(block.dataset.factorTier, item.tier, true);
-        if (item.tier === nextTier) return;
-        invalidateFactorImportUndo();
-        item.tier = nextTier;
-        state.selected.set(key, item);
-        savePreferences();
-        render();
-      });
+    function clearDrag() {
+      draggedKey = null;
+      container.querySelector(".dragging")?.classList.remove("dragging");
+      container.querySelector(".factor-drop-active")?.classList.remove("factor-drop-active");
+      const targets = container.querySelector(".tier-targets");
+      if (targets) targets.hidden = true;
+    }
+    container.addEventListener("dragstart", (event) => {
+      const chip = event.target.closest("[data-edit-factor]");
+      if (!chip) return;
+      draggedKey = chip.dataset.editFactor;
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", draggedKey);
+      chip.classList.add("dragging");
+      container.querySelector(".tier-targets").hidden = false;
+    });
+    container.addEventListener("dragend", clearDrag);
+    container.addEventListener("dragover", (event) => {
+      if (!draggedKey) return;
+      const target = event.target.closest("[data-factor-tier]");
+      container.querySelector(".factor-drop-active")?.classList.remove("factor-drop-active");
+      if (!target) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      target.classList.add("factor-drop-active");
+    });
+    container.addEventListener("drop", (event) => {
+      const target = event.target.closest("[data-factor-tier]");
+      if (!draggedKey || !target) return;
+      event.preventDefault();
+      const key = draggedKey;
+      clearDrag();
+      editFactor(key, "tier", ranking.clampTier(target.dataset.factorTier, 1, true));
     });
   }
 
-  function bindRenderedEvents() {
-    shadow.getElementById("smart-recognition-toggle")?.addEventListener("change", (event) => {
-      state.smartRecognitionEnabled = event.target.checked;
-      render();
-      setTimeout(() => shadow.getElementById(state.smartRecognitionEnabled ? "bulk-factor-input" : "smart-recognition-toggle")?.focus(), 0);
-    });
-    const bulkInput = shadow.getElementById("bulk-factor-input");
-    const recognizeButton = shadow.getElementById("recognize-factor-text");
-    bulkInput?.addEventListener("input", () => {
-      state.quickFactorText = bulkInput.value;
-      recognizeButton.disabled = bulkInput.disabled || !bulkInput.value.trim();
-      if (state.recognition) {
-        state.recognition = null;
-        shadow.getElementById("recognition-feedback")?.remove();
-      }
-      if (state.recognitionNotice?.kind === "error" && !state.importUndo) {
-        state.recognitionNotice = null;
-        shadow.getElementById("recognition-notice")?.remove();
-      }
-    });
-    bulkInput?.addEventListener("keydown", (event) => {
-      if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !recognizeButton?.disabled) {
+  function bindGuideInput(input) {
+    input.addEventListener("input", (event) => updateGuideText(input.value, event.isComposing));
+    input.addEventListener("compositionend", () => updateGuideText(input.value));
+    input.addEventListener("keydown", (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.isComposing) {
         event.preventDefault();
         recognizeQuickFactorText();
       }
     });
-    recognizeButton?.addEventListener("click", recognizeQuickFactorText);
-    shadow.getElementById("cancel-factor-recognition")?.addEventListener("click", () => {
-      state.recognition = null;
-      render();
-      setTimeout(() => shadow.getElementById("bulk-factor-input")?.focus(), 0);
+    shadow.getElementById("recognition-feedback").addEventListener("click", (event) => {
+      const button = event.target.closest("button");
+      if (!button || button.disabled) return;
+      if (button.id === "fill-example") {
+        input.value = GUIDE_EXAMPLE;
+        updateGuideText(input.value);
+        input.focus();
+      }
+      if (button.id === "stage-factor-recognition") stageRecognizedFactors();
+      if (button.id === "clear-pending-recognition") clearPendingRecognition();
+      if (button.id === "apply-pending-recognition") applyPendingRecognizedFactors();
     });
-    shadow.getElementById("stage-factor-recognition")?.addEventListener("click", stageRecognizedFactors);
-    shadow.getElementById("clear-pending-recognition")?.addEventListener("click", clearPendingRecognition);
-    shadow.getElementById("apply-pending-recognition")?.addEventListener("click", applyPendingRecognizedFactors);
-    shadow.getElementById("undo-factor-import")?.addEventListener("click", undoRecognizedFactorImport);
-    shadow.getElementById("reset-factors")?.addEventListener("click", resetSelectedFactors);
-    const priorityList = shadow.getElementById("priority-list");
-    if (priorityList) {
-      bindPriorityDrag(priorityList);
-      priorityList.querySelectorAll(".order-up").forEach((button) => button.addEventListener("click", () => moveColor(button.dataset.color, -1)));
-      priorityList.querySelectorAll(".order-down").forEach((button) => button.addEventListener("click", () => moveColor(button.dataset.color, 1)));
-    }
-    bindFactorTierDrag();
-    shadow.querySelectorAll("[data-role-rarity]").forEach((button) => button.addEventListener("click", () => {
-      state.roleRarity = button.dataset.roleRarity;
-      state.rolePage = 1;
+    if (!state.recognition && input.value.trim()) updateGuideText(input.value);
+  }
+
+  function bindRenderedEvents() {
+    shadow.getElementById("toggle-guide").addEventListener("click", () => {
+      cancelRecognition();
+      state.guideOpen = !state.guideOpen;
+      state.editingFactor = null;
       render();
-      shadow.getElementById("role-search")?.focus();
-    }));
+      shadow.getElementById(state.guideOpen ? "bulk-factor-input" : "factor-search")?.focus({ preventScroll:true });
+    });
+    const bulkInput = shadow.getElementById("bulk-factor-input");
+    if (bulkInput && !bulkInput.disabled) bindGuideInput(bulkInput);
+    bindPriorityDrag(shadow.getElementById("priority-list"));
+    bindSelectedFactors(shadow.getElementById("selected-factors"));
+
+    shadow.getElementById("role-toggle").addEventListener("click", () => {
+      state.rolesCollapsed = !state.rolesCollapsed;
+      render();
+      shadow.getElementById("role-toggle").focus({ preventScroll:true });
+    });
+    shadow.getElementById("role-rarity")?.addEventListener("change", (event) => {
+      state.roleRarity = event.target.value;
+      state.rolePage = 1;
+      updateRoleCatalog(state.roleQuery);
+    });
     const roleSearch = shadow.getElementById("role-search");
     roleSearch?.addEventListener("input", () => {
       state.rolePage = 1;
       updateRoleCatalog(roleSearch.value);
     });
-    const roleCatalogShell = shadow.getElementById("role-catalog-shell");
+    const roleCatalogShell = shadow.getElementById("role-area");
     roleCatalogShell?.addEventListener("click", (event) => {
       const pageButton = event.target.closest("[data-role-page]");
       if (pageButton) {
@@ -1736,23 +1893,25 @@
       else state.selectedRoleIds.add(cardId);
       savePreferences();
       render();
-      shadow.querySelector(`[data-role-id="${CSS.escape(cardId)}"]`)?.focus({ preventScroll:true });
+      const focusTarget = state.rolesCollapsed ? shadow.getElementById("role-toggle")
+        : shadow.querySelector(`[data-role-id="${CSS.escape(cardId)}"]`);
+      focusTarget?.focus({ preventScroll:true });
     });
     shadow.getElementById("clear-roles")?.addEventListener("click", () => {
       state.selectedRoleIds.clear();
       savePreferences();
       render();
-      shadow.getElementById("role-search")?.focus();
+      shadow.getElementById(state.rolesCollapsed ? "role-toggle" : "role-search")?.focus({ preventScroll:true });
     });
     shadow.querySelectorAll(".factor-tab").forEach((button) => button.addEventListener("click", () => {
       state.activeColor = button.dataset.tab;
-      state.activeSubtype = button.dataset.tab === "white" ? "剧本" : "all";
       state.factorQuery = "";
       state.catalogLimit = 60;
       render();
     }));
     shadow.querySelectorAll(".subtype-tab").forEach((button) => button.addEventListener("click", () => {
       state.activeSubtype = button.dataset.subtype;
+      state.factorQuery = "";
       state.catalogLimit = 60;
       render();
       shadow.getElementById("factor-search")?.focus();
@@ -1771,6 +1930,7 @@
       }
       const scroll = shadow.getElementById("factor-catalog")?.scrollTop || 0;
       function refreshSelection() {
+        state.editingFactor = null;
         savePreferences();
         render();
         shadow.getElementById("factor-catalog").scrollTop = scroll;
@@ -1799,49 +1959,22 @@
       });
       refreshSelection();
     });
-    shadow.querySelectorAll("[data-remove-factor]").forEach((button) => button.addEventListener("click", () => {
-      const key = button.dataset.removeFactor;
-      if (!state.selected.has(key)) return;
-      invalidateFactorImportUndo();
-      state.selected.delete(key);
+    const depth = shadow.getElementById("depth");
+    depth.addEventListener("change", () => {
+      state.depth = clampDepth(depth.value);
+      shadow.getElementById("quality-help").textContent = qualityHelp();
       savePreferences();
-      render();
-    }));
-    shadow.querySelectorAll("[data-total-star-key]").forEach((select) => select.addEventListener("change", () => {
-      const item = state.selected.get(select.dataset.totalStarKey);
-      if (!item) return;
-      invalidateFactorImportUndo();
-      item.minStars = ranking.clampFactorStars(select.value);
-      state.selected.set(select.dataset.totalStarKey, item);
-      savePreferences();
-    }));
-    shadow.querySelectorAll("[data-self-star-key]").forEach((select) => select.addEventListener("change", () => {
-      const item = state.selected.get(select.dataset.selfStarKey);
-      if (!item) return;
-      invalidateFactorImportUndo();
-      item.minSelfStars = ranking.clampSelfStars(select.value);
-      state.selected.set(select.dataset.selfStarKey, item);
-      savePreferences();
-    }));
-    shadow.querySelectorAll("[data-tier-key]").forEach((select) => select.addEventListener("change", () => {
-      const item = state.selected.get(select.dataset.tierKey);
-      if (!item) return;
-      invalidateFactorImportUndo();
-      item.tier = ranking.clampTier(select.value, item.tier, true);
-      state.selected.set(select.dataset.tierKey, item);
-      savePreferences();
-      render();
-    }));
-    shadow.getElementById("depth")?.addEventListener("change", (event) => {
-      state.depth = clampDepth(event.target.value);
+    });
+    shadow.getElementById("high-quality")?.addEventListener("change", (event) => {
+      state.highQuality = event.target.checked;
+      depth.disabled = state.highQuality;
+      depth.value = String(effectiveDepth());
+      shadow.getElementById("quality-help").textContent = qualityHelp();
       savePreferences();
     });
     shadow.getElementById("filter-full")?.addEventListener("change", (event) => {
       state.filterFull = event.target.checked;
       savePreferences();
-    });
-    shadow.getElementById("force-refresh")?.addEventListener("change", (event) => {
-      state.forceRefresh = event.target.checked;
     });
   }
 
@@ -1850,7 +1983,6 @@
     if (!button) return;
     try {
       await navigator.clipboard.writeText(button.dataset.copyId);
-      button.textContent = "已复制";
     } catch (_) {
       const input = document.createElement("textarea");
       input.value = button.dataset.copyId;
@@ -1858,12 +1990,34 @@
       input.select();
       document.execCommand("copy");
       input.remove();
-      button.textContent = "已复制";
     }
+    button.innerHTML = `${ICONS.check}已复制`;
   }
 
-  function responseRecords(response) {
-    return Array.isArray(response?.data?.records) ? response.data.records : [];
+  function responseRecords(response, factorPool) {
+    const records = Array.isArray(response?.data?.records) ? response.data.records : [];
+    if (!factorPool) return records;
+    // The bridge sends read-only, five-field factors. Keep each card's order
+    // and duplicates, but share identical entries across fresh pages. The
+    // lookup lives only for this run, never beyond the page cache's lifetime.
+    for (const record of records) {
+      const factors = record?.hero_card?.factors;
+      if (!Array.isArray(factors)) continue;
+      for (let i = 0; i < factors.length; i++) {
+        const f = factors[i];
+        if (f?.num == null) continue;
+        const variants = factorPool.get(f.num);
+        if (!variants) {
+          factorPool.set(f.num, [f]);
+          continue;
+        }
+        const existing = variants.find(other => other.type === f.type && other.rarity === f.rarity &&
+          other.total_rarity === f.total_rarity && other.name === f.name);
+        if (existing) factors[i] = existing;
+        else if (variants.length < 40) variants.push(f);
+      }
+    }
+    return records;
   }
 
   function apiError(response) {
@@ -1886,81 +2040,150 @@
       render();
       return;
     }
-    state.busy = true;
-    state.results = [];
-    state.resultTotal = 0;
-    state.statusKind = "neutral";
-    const forceRefresh = state.forceRefresh;
-    state.forceRefresh = false;
-    if (forceRefresh) {
-      searchGuard.clearCache();
-      shadow.getElementById("force-refresh").checked = false;
-    }
-    state.status = forceRefresh ? "已清空候选缓存，正在重新查询…" : "正在准备候选查询…";
-    refreshSeedTab();
     const preferences = preferenceDocument();
-    const plans = ranking.planQueries(preferences, 12);
-    const totalSteps = plans.length * state.depth;
+    const signature = JSON.stringify(preferences);
+    state.results = [];
+    state.resultContext = null;
+    state.resultTotal = 0;
+    const context = {
+      signature, depth: preferences.depth, highQuality: preferences.highQuality,
+      colorOrder: preferences.colorOrder, collapsedIds: new Set()
+    };
+    const controller = new AbortController();
+    state.searchController = controller;
+    state.busy = true;
+    state.statusKind = "neutral";
+    state.status = "正在准备候选查询…";
+    refreshSeedTab();
     const candidates = new Map();
-    let completed = 0;
-    let cacheHits = 0;
-    try {
-      for (const plan of plans) {
-        for (let page = 1; page <= state.depth; page += 1) {
-          state.status = `正在搜索“${plan.label}” · ${Math.min(completed + 1, totalSteps)}/${totalSteps}`;
-          updateActionBar();
-          const requestPayload = {
-            filters: plan.filters,
-            cardIds: preferences.cardIds,
-            pageNum: page,
-            pageSize: 20,
-            filterFollowReachLimit: state.filterFull
-          };
-          const guarded = await searchGuard.request(
-            requestPayload,
-            () => bridgeRequest("SEARCH_PAGE", requestPayload)
-          );
-          const response = guarded.value;
-          if (guarded.cached) cacheHits += 1;
-          if (response?.code !== 0) throw apiError(response);
-          for (const candidate of responseRecords(response)) {
-            const id = String(candidate.role_id ?? "");
-            if (id) candidates.set(id, candidate);
-          }
-          completed += 1;
-          if (!response?.data?.has_next_page) break;
-        }
-      }
-      // Rank the entire pool, retaining only the cards the sidebar actually displays.
-      const ranked = ranking.rankCandidates([...candidates.values()], preferences);
-      state.resultTotal = ranked.length;
-      state.results = ranked.slice(0, RESULT_LIMIT);
-      state.statusKind = "success";
-      state.status = state.results.length
-        ? cacheHits
-          ? `已复用 ${cacheHits} 项候选缓存，并按新的颜色与因子优先级重新评分排序；共合并 ${candidates.size} 位候选。`
-          : `已重新查询并合并 ${candidates.size} 位候选，按当前优先级完成评分排序。`
-        : "没有找到带有所选因子的候选，请降低条件或增加搜索页数。";
+    const scores = new Map();
+    const factorPool = new Map();
+    const scorer = ranking.createSearchScorer(preferences);
+    function visibleResults(limit) {
+      const previousCards = new Map(state.results.map(item => [item.candidate, item]));
+      return ranking.topScores(scores.values(), preferences, limit)
+        .map(item => previousCards.get(item.candidate) || scorer.details(item.candidate));
+    }
+    let eligibleCount = 0;
+    let firstEligibleShown = false;
+    let lastPaint = 0;
+    let scrolled = false;
+    function showResults() {
       refreshSeedTab();
-      const resultsSection = shadow.getElementById("results-section");
-      if (resultsSection) {
-        const bodyTop = elements.body.getBoundingClientRect().top;
-        const targetTop = resultsSection.getBoundingClientRect().top - bodyTop + elements.body.scrollTop;
-        elements.body.scrollTo({
-          top: Math.max(0, targetTop - 14),
-          behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"
-        });
+      if (scrolled || !state.results.length || signature !== JSON.stringify(preferenceDocument())) return;
+      const section = shadow.getElementById("results-section");
+      if (!section || elements.body.hidden || !state.open) return;
+      scrolled = true;
+      // Rects include the responsive CSS scale, while scrollTop uses layout pixels.
+      const scale = Number(host.dataset.windowScale) || 1;
+      const top = elements.body.scrollTop + (section.getBoundingClientRect().top - elements.body.getBoundingClientRect().top) / scale;
+      elements.body.scrollTo({
+        top: Math.max(0, top - 14),
+        behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"
+      });
+    }
+    function eligible(item) {
+      return item?.requiredRequestedCount > 0 && item.requiredSatisfiedCount === item.requiredRequestedCount;
+    }
+    function preview(batch, step, cached) {
+      for (const candidate of batch.records) {
+        const id = String(candidate?.role_id ?? "");
+        if (!id || candidates.get(id) !== candidate) continue;
+        if (eligible(scores.get(id))) eligibleCount--;
+        const item = scorer.summary(candidate);
+        if (item.matchedCount) scores.set(id, item);
+        else scores.delete(id);
+        if (eligible(item)) eligibleCount++;
       }
+      // Cached pages replay in a single burst, so paint them together.
+      if (cached || !scores.size || !state.open || elements.body.hidden) return;
+      const now = Date.now();
+      if (lastPaint && now - lastPaint < 1800 && (!eligibleCount || firstEligibleShown)) return;
+      const next = visibleResults(CARD_BATCH_SIZE);
+      lastPaint = now;
+      if (next.length === state.results.length && next.every((item, i) => item.candidate === state.results[i].candidate)) return;
+      state.results = next;
+      state.resultTotal = scores.size;
+      state.resultContext = { ...context, live: true };
+      firstEligibleShown ||= eligibleCount > 0;
+      showResults();
+    }
+    let cacheHits = 0;
+    let partial = false;
+    let stopped = false;
+    let expired = false;
+    let discovery;
+    try {
+      searchGuard.beginBatch();
+      discovery = await ranking.discoverCandidates(preferences, candidates, async (plan, page, step, budget) => {
+        controller.signal.throwIfAborted();
+        const payload = {
+          filters: plan.filters,
+          cardIds: preferences.cardIds,
+          pageNum: page,
+          pageSize: ranking.SEARCH_PAGE_SIZE,
+          filterFollowReachLimit: preferences.filterFull
+        };
+        const { value, cached, fetchedAt } = await searchGuard.request(payload, () => {
+          const hits = scores.size ? ` · 命中 ${scores.size} 位` : "";
+          const required = scores.values().next().value?.requiredRequestedCount ? ` · 必需全达标 ${eligibleCount} 位` : "";
+          state.status = `正在搜索“${plan.label}” · 第 ${step} 页（最多 ${budget} 页）${hits}${required}`;
+          updateActionBar();
+          return bridgeRequest("SEARCH_PAGE", payload, controller.signal);
+        }, controller.signal);
+        if (value?.code !== 0) {
+          if (value?.code === -101) {
+            expired = true;
+            candidates.clear();
+            scores.clear();
+            searchGuard.clearCache();
+          }
+          throw apiError(value);
+        }
+        if (cached) cacheHits++;
+        return { records: responseRecords(value, cached ? null : factorPool), hasNext: Boolean(value.data?.has_next_page), cached, fetchedAt };
+      }, preview, scorer);
     } catch (error) {
-      state.statusKind = "error";
-      state.status = error?.riskControl
-        ? "接口提示访问过于频繁，本页搜索已暂停 60 秒，请稍后再试。"
-        : error instanceof Error ? error.message : String(error);
+      stopped = controller.signal.aborted && !error?.riskControl && !expired;
+      partial = !stopped;
+      if (partial) {
+        state.statusKind = "error";
+        state.status = error?.riskControl
+          ? "接口提示访问过于频繁，本页搜索已暂停 60 秒，请稍后再试。"
+          : error instanceof Error ? error.message : String(error);
+      }
+    } finally {
+      searchGuard.endBatch();
+    }
+
+    try {
+      state.resultTotal = scores.size;
+      state.results = visibleResults(RESULT_LIMIT);
+      state.resultContext = { ...context, partial, stopped };
+      if (stopped) {
+        state.status = `已停止搜索，保留 ${state.resultTotal} 位候选。`;
+      } else if (!partial) {
+        state.statusKind = scores.size ? "success" : "neutral";
+        const summary = [`命中 ${scores.size} 位候选`, `${preferences.highQuality ? "高质量" : "普通"} · 每组 ${preferences.depth} 页`];
+        if (state.results[0]?.requiredRequestedCount) {
+          summary.push(`必需全部达标 ${eligibleCount} 位`);
+        }
+        if (discovery.focusAdded > 0) summary.push(`补查新增 ${discovery.focusAdded} 位满足关键条件的候选`);
+        if (discovery.focusAdded === 0) {
+          summary.push(discovery.restored ? "补查未新增达标候选，已继续单因子翻页" : "补查未新增达标候选");
+        }
+        if (discovery.extraPages) summary.push(`高质量搜索加查 ${discovery.extraPages} 页，新增 ${discovery.qualityAdded} 位候选`);
+        if (cacheHits) summary.push(`复用 ${cacheHits} 页缓存后重新评分`);
+        state.status = scores.size ? summary.join(" · ")
+          : "本次候选中没有命中所选因子，请调整条件或增加搜索页数。";
+      }
+      showResults();
     } finally {
       if (preferences.desiredFactors.length >= MANY_FACTOR_COOLDOWN_THRESHOLD) {
         searchGuard.finishSearch();
       }
       state.busy = false;
+      state.searchController = null;
       updateActionBar();
     }
   }
@@ -2045,7 +2268,8 @@
       state.loadingFactors = false;
       state.loadingRoles = false;
       const goldCount = state.factors.filter((factor) => factor.virtualGold).length;
-      state.status = `${state.roles.length} 个角色　·　${liveFactors.length} 个因子　·　${goldCount} 个金技能`;
+      state.catalogStatus = `${state.roles.length} 个角色　·　${liveFactors.length} 个因子　·　${goldCount} 个金技能`;
+      state.status = state.catalogStatus;
       savePreferences();
     } catch (error) {
       state.loadingFactors = false;

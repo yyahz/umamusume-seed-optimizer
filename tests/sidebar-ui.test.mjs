@@ -18,19 +18,22 @@ function definition(source, name) {
 }
 
 test('manual factor selection can undo a reset with the recognizer closed', () => {
-  const state = { smartRecognitionEnabled:false, recognitionNotice:{message:'已重置'}, importUndo:{kind:'reset'} };
-  const render = runInNewContext(['escapeHtml','renderRecognitionNotice','renderSelectionMethod']
-    .map(name => definition(seed, name)).join('\n') + '\nrenderSelectionMethod', {state, ICONS:{scan:''}});
+  const state = { selected:new Map(), guideOpen:false, recognitionNotice:{message:'已重置'}, importUndo:{kind:'reset'} };
+  const render = runInNewContext(['escapeHtml','renderRecognitionNotice','renderSelectedFactors']
+    .map(name => definition(seed, name)).join('\n') + '\nrenderSelectedFactors', {state, ICONS:{}, ranking:{REQUIRED_TIER:4}});
   assert.match(render(), /id="undo-factor-import"[^>]*>撤销本次重置/);
   state.importUndo = null;
   assert.doesNotMatch(render(), /id="undo-factor-import"/);
 });
 
 test('role tiles separate the costume, escape names and hide redundant pagination', () => {
-  const role = {name:'[特别追梦者]特别周', card_id:1, rarity:3};
+  const role = {name:'[特别追梦者]特别周', card_id:1, rarity:3, icon_url:'portrait.png'};
   const state = {roles:[role,{name:'名字<测试>',card_id:2,rarity:1}], rolePage:1, roleRarity:'all', selectedRoleIds:new Set(['1'])};
   const render = runInNewContext(['escapeHtml','filteredRoles','renderRoleCatalog']
     .map(name => definition(seed,name)).join('\n') + '\nrenderRoleCatalog', {state, ROLE_PAGE_SIZE:1, ICONS:{}});
+  assert.match(render(), /<img class="role-image" src="portrait\.png" alt="" loading="lazy" draggable="false">/);
+  assert.match(seed, /\.role-image\s*\{[^}]*object-fit:contain/);
+  assert.match(render('名字'), /role-image-fallback/);
   assert.match(render(), /class="role-option-name">特别周</);
   assert.match(render(), /class="role-costume">特别追梦者</);
   assert.match(render(), /aria-pressed="true"/);

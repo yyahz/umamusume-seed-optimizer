@@ -64,6 +64,8 @@ test("session storage proxy rejects messages outside this extension", () => {
 test("persistent preferences exclude one-session search conditions", () => {
   assert.match(contentSource, /function persistentPreferenceDocument\(\)[\s\S]*?colorOrder:[\s\S]*?depth:[\s\S]*?filterFull:/);
   const persistentBlock = contentSource.match(/function persistentPreferenceDocument\(\) \{[\s\S]*?\n  \}/)?.[0] || "";
+  assert.match(persistentBlock, /highQuality: state.highQuality/);
+  assert.match(contentSource, /state.highQuality = stored.highQuality === true/);
   assert.equal(persistentBlock.includes("cardIds"), false);
   assert.equal(persistentBlock.includes("desiredFactors"), false);
   assert.match(contentSource, /function sessionPreferenceDocument\(\)[\s\S]*?cardIds:[\s\S]*?desiredFactors:/);

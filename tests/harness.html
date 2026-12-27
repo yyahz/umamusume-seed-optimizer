@@ -28,7 +28,7 @@
       umaSeedOptimizerSessionV1: {
         cardIds: [100101],
         desiredFactors: [
-          { type:1, num:1, name:"速度", tier:1, minStars:7, minSelfStars:2, colorId:"blue", subtype:"属性" },
+          { type:1, num:1, name:"速度", tier:4, minStars:7, minSelfStars:2, colorId:"blue", subtype:"属性" },
           { type:2, num:31, name:"短距离", tier:1, minStars:5, minSelfStars:1, colorId:"red", subtype:"适性" },
           { type:6, num:30001, name:"URA剧本", tier:2, minStars:3, minSelfStars:1, colorId:"white", subtype:"剧本" }
         ]
@@ -58,7 +58,9 @@
         { type:1, num:1, name:"速度" }, { type:1, num:2, name:"耐力" }, { type:1, num:3, name:"力量" }, { type:1, num:4, name:"毅力" }, { type:1, num:5, name:"智力" }
       ] },
       { type:2, factors:[
-        { type:2, num:11, name:"草地" }, { type:2, num:21, name:"领跑" }, { type:2, num:31, name:"短距离" }, { type:2, num:32, name:"英里" }
+        { type:2, num:11, name:"草地" }, { type:2, num:12, name:"泥地" },
+        { type:2, num:21, name:"领跑" }, { type:2, num:22, name:"跟前" }, { type:2, num:23, name:"居中" }, { type:2, num:24, name:"后追" },
+        { type:2, num:31, name:"短距离" }, { type:2, num:32, name:"英里" }, { type:2, num:33, name:"中距离" }, { type:2, num:34, name:"长距离" }
       ] },
       { type:3, factors:[
         { type:3, num:100101, name:"璀璨流星" }, { type:3, num:100601, name:"胜利的鼓动" },
@@ -74,25 +76,34 @@
         { type:4, num:20206, name:"点燃青春·智+" }
       ] },
       { type:5, factors:[
-        { type:5, num:10002, name:"中京短途赛" }, { type:5, num:10013, name:"短途者锦标赛" }
+        { type:5, num:10002, name:"中京短途赛" }, { type:5, num:10013, name:"短途者锦标赛" },
+        { type:5, num:10014, name:"中山大奖赛" }, { type:5, num:10015, name:"皋月奖" }
       ] },
       { type:6, factors:[
         { type:6, num:30001, name:"URA剧本" }, { type:6, num:30002, name:"青春杯剧本" }, { type:6, num:30005, name:"荣耀女神杯剧本" }
       ] }
     ] }];
     const heroCards = [
-      { card_id:100101, name:"特别周", rarity:3 },
+      { card_id:100101, name:"[特别追梦者]特别周", rarity:3, icon_url:"../icons/icon-48.png" },
       { card_id:100202, name:"无声铃鹿", rarity:3 },
       { card_id:100303, name:"东海帝王", rarity:3 },
       { card_id:100404, name:"黄金船", rarity:2 },
       { card_id:100505, name:"春丽", rarity:1 },
-      { card_id:100606, name:"大树快车", rarity:1 }
+      { card_id:100606, name:"大树快车", rarity:1 },
+      { card_id:100707, name:"[全国第一总大将]特别周", rarity:3, icon_url:"../icons/icon-48.png" }
     ];
+    // The three cards cover a met, insufficient and missing required factor.
     const candidates = [
-      { role_id:"77510321", hero_card:{ card_name:"优先速度型", icon_url:"https://example.test/body.png", icon_url_f:"https://example.test/parent-f.png", icon_url_m:"https://example.test/parent-m.png", win_race_count:42, factors:[
+      { role_id:"77510321", hero_card:{ card_name:"优先速度型", icon_url:"../icons/icon-128.png", icon_url_f:"../icons/icon-32.png", icon_url_m:"../icons/icon-32.png", win_race_count:42, factors:[
         { factor_id:1,type:1,num:1,name:"速度",rarity:3,total_rarity:9 },
         { factor_id:2,type:2,num:31,name:"短距离",rarity:2,total_rarity:7 },
-        { factor_id:3,type:6,num:30001,name:"URA剧本",rarity:1,total_rarity:5 }
+        { factor_id:3,type:6,num:30001,name:"URA剧本",rarity:1,total_rarity:5 },
+        { factor_id:9,type:3,num:100901,name:"威风堂堂，锦绣逐梦！",rarity:3,total_rarity:3 },
+        { factor_id:10,type:4,num:20013,name:"标准距离○",rarity:0,total_rarity:1 },
+        { factor_id:11,type:5,num:10002,name:"中京短途赛",rarity:1,total_rarity:2 },
+        { factor_id:12,type:1,num:2,name:"耐力",rarity:0,total_rarity:3 },
+        { factor_id:13,type:2,num:21,name:"领跑",rarity:0,total_rarity:2 },
+        { factor_id:14,type:6,num:30002,name:"青春杯剧本",rarity:0,total_rarity:2 }
       ] } },
       { role_id:"88246019", hero_card:{ card_name:"短距剧本型", win_race_count:55, factors:[
         { factor_id:4,type:1,num:1,name:"速度",rarity:2,total_rarity:5 },
@@ -130,6 +141,37 @@
   <script>
     if (harnessParams.get("open") === "1") {
       document.getElementById("uma-seed-optimizer-host")?.shadowRoot?.querySelector(".launcher")?.click();
+    }
+    // With ?open=1&layout=1, report real layout in CSS pixels, including panel scaling.
+    if (harnessParams.get("layout") === "1") {
+      const shadow = document.getElementById("uma-seed-optimizer-host").shadowRoot;
+      const report = document.createElement("p");
+      document.querySelector("main").append(report);
+      const box = node => node.getBoundingClientRect();
+      const center = rect => (rect.left + rect.right) / 2;
+      function measureRows() {
+        const slots = [...shadow.querySelectorAll(".priority-item")];
+        const tabs = [...shadow.querySelectorAll(".factor-tab")];
+        if (slots.length !== 4 || tabs.length !== 4) {
+          report.textContent = "";
+          return;
+        }
+        const edges = slots.flatMap((slot,i) => {
+          const top = box(slot), bottom = box(tabs[i]);
+          return [top.left - bottom.left, top.right - bottom.right, top.height - bottom.height];
+        });
+        const labels = [...slots,...tabs].map(cell => center(box(cell.querySelector(".color-label"))) - center(box(cell)));
+        const arrows = [...shadow.querySelectorAll(".swap-priority")].map((arrow,i) =>
+          center(box(arrow)) - (box(slots[i]).right + box(slots[i+1]).left) / 2);
+        const maxError = values => Math.max(...values.map(Math.abs)).toFixed(2);
+        const sizes = [".factor-option", ".picked-factor"].map(selector => {
+          const item = shadow.querySelector(selector);
+          return item ? Math.round(box(item).height) : "—";
+        });
+        report.textContent = `布局检测 · 侧栏 ${Math.round(box(shadow.querySelector(".panel")).width)}px · 两排边界及高度最大差 ${maxError(edges)}px · 文字偏移 ${maxError(labels)}px · 交换按钮偏移 ${maxError(arrows)}px · 可选及已选高度 ${sizes.join(" / ")}px`;
+      }
+      new MutationObserver(measureRows).observe(shadow.getElementById("seed-controls"), { childList:true, subtree:true });
+      new ResizeObserver(measureRows).observe(shadow.getElementById("seed-controls"));
     }
   </script>
 </body>

@@ -182,26 +182,56 @@
     });
   }
 
-  async function searchPage(input) {
+  // Strip unused fields before postMessage clones the response into the
+  // extension. Keep all factors, including those outside the current query.
+  function compactSearchResponse(body) {
+    if (body?.code !== 0 || !Array.isArray(body.data?.records)) return body;
+    const records = body.data.records.map(row => {
+      if (!row?.hero_card) return { role_id: row?.role_id };
+      const hero = row.hero_card;
+      return {
+        role_id: row.role_id,
+        hero_card: {
+          name: hero.name || hero.card_name,
+          win_race_count: hero.win_race_count,
+          icon_url: hero.icon_url,
+          icon_url_f: hero.icon_url_f,
+          icon_url_m: hero.icon_url_m,
+          factors: Array.isArray(hero.factors) ? hero.factors.map(f => ({
+            type: f.type,
+            num: f.num ?? f.factor_num ?? f.factor_id,
+            name: f.name || f.factor_name,
+            rarity: f.rarity,
+            total_rarity: f.total_rarity
+          })) : []
+        }
+      };
+    });
+    return { ...body, data: { records, has_next_page: body.data.has_next_page } };
+  }
+
+  async function searchPage(input, signal) {
     const response = await fetch(`${API_BASE}/game/player/tools/uma/hero_card/search`, {
       method: "POST",
+      signal,
       credentials: "include",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(buildSearchPayload(input || {}))
     });
-    return parseResponse(response);
+    return compactSearchResponse(await parseResponse(response));
   }
 
-  async function handle(action, payload) {
+  async function handle(action, payload, signal) {
     if (action === "GET_FACTORS") return getFactors();
     if (action === "GET_HERO_CARDS") return getHeroCards();
-    if (action === "SEARCH_PAGE") return searchPage(payload);
+    if (action === "SEARCH_PAGE") return searchPage(payload, signal);
     throw new Error(`不支持的请求：${String(action)}`);
   }
 
   function install() {
     if (!root.addEventListener || root.__UMA_SEED_OPTIMIZER_BRIDGE_V1__) return;
     root.__UMA_SEED_OPTIMIZER_BRIDGE_V1__ = true;
+    const searches = new Map();
     root.addEventListener("message", async (event) => {
       const message = event.data;
       if (
@@ -212,8 +242,14 @@
       ) {
         return;
       }
+      if (message.action === "CANCEL_SEARCH_PAGE") {
+        searches.get(message.requestId)?.abort();
+        return;
+      }
+      const controller = message.action === "SEARCH_PAGE" ? new AbortController() : null;
+      if (controller) searches.set(message.requestId, controller);
       try {
-        const result = await handle(message.action, message.payload || {});
+        const result = await handle(message.action, message.payload || {}, controller?.signal);
         root.postMessage({
           channel: RESPONSE_CHANNEL,
           requestId: message.requestId,
@@ -232,6 +268,8 @@
             riskControl: error.riskControl === true
           } : { message: String(error) }
         }, "*");
+      } finally {
+        if (controller) searches.delete(message.requestId);
       }
     });
   }
@@ -242,6 +280,7 @@
     md5,
     signPayload,
     buildSearchPayload,
+    compactSearchResponse,
     install
   };
 });

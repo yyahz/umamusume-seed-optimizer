@@ -28,8 +28,8 @@ body::before,.site-header,.page-heading,.site-footer,.skip,.results-toolbar,.res
   display:inline-flex; align-items:center; justify-content:center; gap:6px; flex:none;
   border:1px solid transparent; border-radius:8px; min-height:36px; padding:0 16px; font-size:14px; font-weight:700;
 }
-#skill-search-button {color:white; background:var(--brand); box-shadow:0 2px 4px #315cff1c}
-#skill-search-button:hover {background:var(--brand-dark)}
+#skill-search-button {color:white; background:linear-gradient(110deg,#3262e8,#5746dd); box-shadow:0 2px 5px #315cff24}
+#skill-search-button:hover {filter:brightness(1.06)}
 #filter-toggle {background:white; color:#384666; border-color:#d4dcee; border-radius:11px; padding-inline:12px}
 #filter-toggle:hover,#filter-toggle[aria-expanded=true],#filter-toggle:has(#filter-count:not([hidden])) {
   color:var(--brand-dark); background:#edf1ff; border-color:#a1b2f5;
@@ -129,9 +129,20 @@ body::before,.site-header,.page-heading,.site-footer,.skip,.results-toolbar,.res
 .card-footer svg {width:15px; height:15px}
 #dialog-content .skill-pill>span:last-child {min-width:0; overflow-wrap:anywhere; white-space:normal; text-align:left}
 .pagination {display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); gap:12px; padding:10px; border:1px solid var(--line); border-radius:14px; background:white; margin-top:14px}
-.pagination button {width:100%; padding:10px 6px; min-height:44px; font-weight:700; background:var(--brand); color:#fff; border:none; font-size:14px}
-.pagination button:hover:not(:disabled) {background:var(--brand-dark)}
-.pagination button:disabled {background:#edf0f7; color:#65728a; opacity:1; transition:none}
+.pagination button {
+  display:inline-flex; align-items:center; justify-content:center; gap:10px; width:100%; padding:6px;
+  min-height:38px; border:1px solid #d6dff8; border-radius:10px; font-size:13px; font-weight:650;
+  background:#f4f7ff; color:var(--brand-dark);
+}
+.pagination button:first-child::before,.pagination button:last-child::after {
+  content:""; width:6px; height:6px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(135deg);
+}
+.pagination button:last-child::after {transform:rotate(-45deg)}
+.pagination button:hover:not(:disabled) {background:#e8eeff; border-color:#a3b6f5}
+.pagination button:disabled {background:#eff2f8; border-color:#e2e7f2; color:#737f9b; opacity:1; cursor:not-allowed}
+.close-button {display:grid; place-items:center; padding:0; color:#516184; background:#f0f3fa; width:36px; height:36px}
+.close-button svg {width:20px; height:20px; stroke:currentColor; stroke-width:2; stroke-linecap:round}
+.close-button:hover {background:#e8eeff; color:var(--brand)}
 .page-label,.lower-page-label {color:#35435f; font-size:13px; white-space:nowrap}
 .source-note {display:block; margin:12px auto 0; color:var(--muted); font-size:12px}
 #dialog-content {padding:16px}
