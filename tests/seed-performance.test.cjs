@@ -41,10 +41,15 @@ function loadSeedFunctions(names, context) {
   return vm.runInNewContext(definitions.join("\n") + "\n({" + names.join(",") + "})", context);
 }
 
+const factorPalette = vm.runInNewContext(
+  source.slice(source.indexOf("  const COLOR_META ="), source.indexOf("  const ICONS =")) +
+  "\n({ COLOR_META, WHITE_SUBTYPE_META })"
+);
+
 function resultRenderer(colorOrder = ranking.DEFAULT_COLOR_ORDER) {
   const state = { resultTotal: 1, resultContext: { colorOrder, collapsedIds: new Set() }, factorCatalogNames: new Map(), roles: [] };
-  const api = loadSeedFunctions(["renderResults", "renderResultCards", "renderResultFactors", "escapeHtml", "handleResultClick"], {
-    state, ranking, factorVisualMeta: f => ({ name: f.subtype, color: f.colorId, soft: "white" }),
+  const api = loadSeedFunctions(["renderResults", "renderResultCards", "renderResultFactors", "escapeHtml", "handleResultClick", "factorVisualMeta"], {
+    state, ranking, ...factorPalette,
     ICONS: { copy: "", down: "" }
   });
   return { state, ...api };
@@ -346,7 +351,7 @@ test("results show every extra factor by default, with required misses first and
   const [primary, details] = html.split('class="detail-toggle"');
   assert.match(primary, /速度 3★.*草地 3★.*技能甲 3★/);
   assert.match(primary, /其他缺项 · 2/);
-  assert.match(primary, /class="missing-chip required-factor"><b class="required-tag">必需<\/b><span class="required-name">必选&lt;技能&gt; · 未找到/);
+  assert.match(primary, /class="missing-chip required-factor"[^>]*><b class="required-tag">必需<\/b><span class="required-name">必选&lt;技能&gt; · 未找到/);
   assert.ok(primary.indexOf("必选") < primary.indexOf("速度"));
   assert.equal(primary.split("必选&lt;技能&gt;").length - 1, 1);
   assert.match(primary, /class="missing-chip">丁<\/span>/);
@@ -379,7 +384,8 @@ test("one card can collapse without hiding misses or changing other rows during 
     setAttribute(k, v) { this[k] = v; }
   };
   const visible = renderResults(10);
-  assert.match(visible, /搜索中 · 分批更新/);
+  assert.match(visible, /class="results-heading"><h2>推荐列表<\/h2><\/div>/);
+  assert.doesNotMatch(visible, /分批更新|class="result-count"/);
   assert.equal((visible.match(/aria-expanded="true"/g) || []).length, 10);
   handleResultClick({ target: toggle });
   assert.equal(details.hidden, true);
@@ -420,6 +426,26 @@ test("required badges cover every color, including mapped gold skills, with no e
   assert.equal((html.match(/class="required-tag">必需/g) || []).length, 6);
   assert.match(html, /class="required-name">金技能 → 白技能 2★\(本体1\)/);
   assert.doesNotMatch(html, /其他因子|detail-toggle|missing-chip|shortfall/);
+});
+
+test("required factor names keep the category background when met, short or missing", () => {
+  const { state, renderResults } = resultRenderer();
+  const palette = ["#DFF6FD", "#FFECF1", "#E3F2C8", "#EBEFF4", "#EBEFF4", "#FFF5BF"];
+  const desiredFactors = palette.flatMap((_, i) => ["达标", "不足", "缺失"].map((label, j) => ({
+    type: i + 1, num: j + 1, name: label + (i + 1), tier: ranking.REQUIRED_TIER, minStars: 2
+  })));
+  const factors = desiredFactors.filter(f => f.num !== 3)
+    .map(f => ({ ...f, total_rarity: f.num === 1 ? 2 : 1, rarity: 1 }));
+  state.results = ranking.rankCandidates([{ role_id: "demo", hero_card: { factors } }], { desiredFactors });
+  const html = renderResults();
+  const chips = [...html.matchAll(/<span class="([^"]*required-factor[^"]*)" style="[^"]*--factor-soft:(#[A-F0-9]+)"[^>]*><b class="required-tag">必需<\/b><span class="required-name">([^<]+)(?:<strong>[^<]+<\/strong>)?<\/span>/g)];
+  assert.equal(chips.length, desiredFactors.length);
+  for (const [, classes, soft, text] of chips) {
+    const factor = desiredFactors.find(f => text.startsWith(f.name));
+    assert.equal(soft, palette[factor.type - 1], text);
+    assert.equal(classes.includes("shortfall"), factor.num === 2, text);
+    assert.equal(classes.includes("missing-chip"), factor.num === 3, text);
+  }
 });
 
 test("copy from the banner uses the friend ID independently of the other factors", async () => {

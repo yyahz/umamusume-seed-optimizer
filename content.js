@@ -80,6 +80,7 @@
     quickFactorText: "",
     recognition: null,
     recognitionBatches: [],
+    useGuideOrder: true,
     recognitionNotice: null,
     importUndo: null,
     depth: 2,
@@ -368,11 +369,16 @@
       .recognition-summary strong { margin-right:auto; }
       .recognition-summary button { min-height:30px; padding:0 5px; font-weight:650; border:0; background:transparent; color:var(--brand-dark); border-radius:7px; }
       .recognition-summary button:hover { background:#edf2ff; }
-      .recognition-preview { display:flex; align-items:center; gap:7px; }
-      .recognition-preview-list { flex:1; min-width:0; }
+      .guide-styles { display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:var(--fs-sm); color:var(--muted); }
+      .guide-styles button { padding:0 12px; min-height:34px; border:1px solid #ced9f8; background:white; border-radius:9px; font-weight:650; color:var(--ink); }
+      .guide-styles button:hover { border-color:var(--brand); }
+      .guide-styles button[aria-pressed="true"] { color:white; border-color:var(--brand); background:var(--brand); }
+      .guide-order { display:flex; align-items:center; flex-wrap:wrap; gap:0 12px; font-size:13px; color:var(--muted); }
+      .guide-order .toggle { min-height:30px; }
+      .recognition-preview { display:flex; align-items:center; justify-content:flex-end; gap:7px; }
+      .recognition-preview-list { flex:1; min-width:0; max-height:clamp(248px,38dvh,396px); overflow-y:auto; }
       .recognition-apply { flex:none; padding:0 14px; border:0; background:linear-gradient(110deg,#3061e3,#5646d8); color:white; font-weight:700; }
-      .recognition-issue-summary { border-radius:10px; padding:8px 9px; color:#6f4f00; background:#fff6d8; font-size:11px; line-height:1.45; }
-      .recognition-issue-summary.error { color:var(--danger); background:#fff0ee; }
+      .recognition-issue-summary { border-radius:10px; padding:8px 9px; color:var(--danger); background:#fff0ee; line-height:1.45; }
       .recognition-issue-summary b { display:block; margin-bottom:3px; }
       .recognition-issue-summary p { margin:2px 0 0; overflow-wrap:anywhere; }
       .recognition-notice { min-height:44px; display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:9px; border-radius:10px; padding:7px 9px; color:var(--brand-dark); background:#eff4ff; font-size:11px; line-height:1.45; }
@@ -388,8 +394,9 @@
       .search-field svg { position:absolute; left:13px; top:12px; color:var(--muted); }
       .search-input { width:100%; min-height:46px; border:1px solid var(--line); border-radius:13px; padding:10px 12px 10px 42px; color:var(--ink); background:#fff; }
       .catalog-shell { margin-top:9px; }
-      .factor-catalog,.picked-list,.recognition-preview-list { display:flex; flex-wrap:wrap; align-items:center; align-content:flex-start; gap:9px; max-height:200px; overflow-y:auto; scrollbar-width:thin; scrollbar-color:#c3cee5 transparent; }
-      .factor-catalog { max-height:clamp(220px,34dvh,400px); }
+      .factor-catalog,.tier-items { display:flex; flex-wrap:wrap; align-items:center; align-content:flex-start; min-width:0; gap:8px; }
+      .factor-catalog,.picked-list .tier-items,.recognition-preview-list { scrollbar-width:thin; scrollbar-color:#c3cee5 transparent; }
+      .factor-catalog { max-height:clamp(220px,34dvh,400px); overflow-y:auto; }
       .factor-option { display:inline-flex; align-items:center; justify-content:center; gap:5px; min-height:42px; max-width:100%; padding:7px 16px; border:1px solid var(--line); border-radius:10px; background:white; color:var(--ink); text-align:left; }
       .factor-option:hover { border-color:var(--factor-color); background:color-mix(in srgb,var(--factor-soft) 45%,white); }
       .factor-option.selected .factor-option-state { order:-1; }
@@ -407,17 +414,29 @@
       .picked-heading { display:flex; align-items:center; flex-wrap:wrap; gap:5px 10px; min-height:30px; font-size:13px; color:var(--muted); }
       .picked-heading b { color:var(--ink); font-size:15px; }
       .picked-heading button { margin-left:auto; }
+      .picked-list,.recognition-preview-list { display:flex; flex-wrap:wrap; align-content:flex-start; gap:8px; }
       .picked-list { margin-top:9px; }
-      .picked-factor { display:inline-flex; align-items:center; gap:7px; min-height:40px; max-width:100%; padding:8px 14px; border:0; border-radius:9px; background:var(--factor-soft); color:color-mix(in srgb,var(--factor-color) 76%,var(--ink)); font-size:16px; font-weight:650; line-height:1.45; text-align:left; white-space:normal; overflow-wrap:anywhere; }
-      .picked-factor.required { padding-left:6px; box-shadow:inset 0 0 0 1px #dba334; }
-      .picked-factor .required-tag { border-radius:5px; font-size:13px; padding:2px 6px; }
+      .tier-block { --tier-ink:#51607c; --tier-bg:#f3f5fa; --tier-line:#dce2ef; display:grid; grid-template-columns:104px minmax(0,1fr); flex:1 0 100%; min-width:0; border:1px solid var(--tier-line); border-radius:11px; background:white; }
+      .tier-block[data-factor-tier="4"] { --tier-ink:#845100; --tier-bg:#fff2c9; --tier-line:#e9bf5a; }
+      .tier-block[data-factor-tier="1"] { --tier-ink:#2945b6; --tier-bg:#e8edff; --tier-line:#bdcbff; }
+      .tier-block[data-factor-tier="2"] { --tier-ink:#455c94; --tier-bg:#eef2fd; --tier-line:#d0daf2; }
+      .tier-label { border-radius:10px 0 0 10px; color:var(--tier-ink); background:var(--tier-bg); }
+      .tier-caption { position:sticky; top:0; display:flex; justify-content:center; align-items:center; gap:6px; min-height:54px; font-size:14px; font-weight:700; line-height:1.3; white-space:nowrap; }
+      .tier-count { padding:1px 5px; border-radius:6px; background:#ffffffcf; font-size:13px; font-variant-numeric:tabular-nums; }
+      .tier-items { padding:7px; }
+      .picked-list .tier-items { position:relative; max-height:clamp(110px,20dvh,204px); overflow-y:auto; }
+      .tier-block.vacant { display:block; order:1; flex:1 1 78px; border-style:dashed; }
+      .vacant .tier-label { border-radius:10px; background:transparent; }
+      .vacant .tier-caption { min-height:34px; font-size:13px; }
+      .tier-block.factor-drop-active { border-style:solid; border-color:var(--brand); background:#f4f7ff; box-shadow:inset 0 0 0 1px var(--brand); }
+      .picked-factor { display:inline-flex; align-items:center; min-height:40px; max-width:100%; padding:8px 12px; border:0; border-radius:9px; background:var(--factor-soft); color:color-mix(in srgb,var(--factor-color) 76%,var(--ink)); font-size:16px; font-weight:650; line-height:1.45; text-align:left; white-space:normal; overflow-wrap:anywhere; }
+      .picked-factor.preview.invalid { color:var(--danger); background:#fff0ee; }
+      .picked-factor > span { min-width:0; }
+      button.picked-factor { cursor:grab; }
       button.picked-factor:hover { box-shadow:inset 0 0 0 1px var(--factor-color); }
       .picked-factor[aria-pressed=true] { box-shadow:inset 0 0 0 2px var(--factor-color); }
       .picked-factor.dragging { opacity:.55; cursor:grabbing; }
       :is(.picked-factor,.factor-option,.chosen-role):focus-visible { outline-offset:-2px; }
-      .tier-targets { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin-top:7px; gap:5px; }
-      .tier-targets span { text-align:center; font-weight:650; padding:9px 0; font-size:13px; border:1px dashed #a1add6; border-radius:8px; color:var(--muted); }
-      .tier-targets .factor-drop-active { background:#edf2ff; border-color:var(--brand); color:var(--brand); }
       .selected-card { margin-top:9px; display:grid; grid-template-columns:minmax(0,1fr) repeat(3,minmax(58px,74px)) auto; gap:7px; align-items:end; padding:9px; border-radius:10px; background:#f4f7ff; }
       .editing-name { min-width:0; align-self:center; overflow-wrap:anywhere; font-size:15px; }
       .selected-remove { display:inline-flex; align-items:center; justify-content:center; min-height:36px; gap:2px; padding-inline:5px; background:white; border:1px solid #f1d2dc; border-radius:9px; color:#ae314a; font-size:12px; font-weight:650; }
@@ -457,9 +476,9 @@
       .result-id { font:800 18px/1.25 system-ui,sans-serif; font-variant-numeric:tabular-nums; letter-spacing:.025em; overflow-wrap:anywhere; }
       .result-banner .copy-button { margin-left:auto; min-height:32px; display:inline-flex; align-items:center; gap:5px; padding:0 11px; white-space:nowrap; border:none; border-radius:9px; background:white; color:#354ac0; font-size:13px; font-weight:700; }
       .result-banner .copy-button:focus-visible { outline-color:white; }
-      .result-top { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:12px; padding:12px 14px 10px; }
-      .hero-family { display:grid; grid-template-columns:64px 32px; align-items:center; gap:4px; }
-      .parent-images { display:grid; grid-template-rows:repeat(2,32px); gap:2px; }
+      .result-top { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:12px; padding:8px 14px 7px; }
+      .hero-family { display:grid; grid-template-columns:73px auto; align-items:center; gap:8px; }
+      .parent-images { display:grid; grid-template-columns:repeat(2,52px); gap:4px; }
       .hero-image,.parent-image { width:100%; aspect-ratio:1; object-fit:contain; }
       .hero-family div[aria-hidden] { background:#edf1fb; border-radius:50%; }
       .result-name { font-size:16px; font-weight:800; line-height:1.35; overflow-wrap:anywhere; }
@@ -477,10 +496,10 @@
       .match-chip.selected-factor { box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--factor-color) 45%,transparent); font-weight:750; }
       .match-chip.shortfall { box-shadow:none; border:1px dashed var(--factor-color); padding:3px 6px; }
       .match-chip strong { display:inline-block; margin-left:5px; padding:0 4px; border-radius:4px; color:#a93533; background:#fff; font-size:12px; }
-      .factor-chip-list .required-factor { display:inline-flex; max-width:100%; overflow:hidden; border:1px solid #e6a21a; padding:0; background:#fff6da; color:color-mix(in srgb,var(--factor-color) 55%,var(--ink)); font-weight:750; box-shadow:none; }
+      .factor-chip-list .required-factor { display:inline-flex; max-width:100%; overflow:hidden; border:1px solid #e6a21a; padding:0; color:color-mix(in srgb,var(--factor-color) 55%,var(--ink)); font-weight:750; box-shadow:none; }
       .required-tag { display:grid; place-items:center; flex:none; padding:0 6px; background:#ffcb4b; color:#512e00; font-size:12px; font-weight:800; white-space:nowrap; }
-      .required-name { min-width:0; padding:3px 7px; }
-      .required-factor:is(.shortfall,.missing-chip) { border-color:#bd3446; background:#fff1ef; color:#9f2434; }
+      .required-name { min-width:0; padding:3px 7px; background:var(--factor-soft); }
+      .required-factor:is(.shortfall,.missing-chip) { border-color:#bd3446; color:#9f2434; }
       .required-factor:is(.shortfall,.missing-chip) .required-tag { background:#bd3446; color:white; }
       .missing-title { margin:0 0 6px; padding-inline:14px; font-size:12px; color:#a53639; }
       .detail-toggle { width:100%; display:flex; align-items:center; gap:4px; padding:0 14px; border:none; background:white; color:var(--muted); min-height:34px; font-size:12px; font-weight:700; }
@@ -492,10 +511,15 @@
       .detail-toggle:focus-visible { outline-offset:-3px; }
       .detail-toggle svg { width:16px; height:16px; }
       .detail-toggle[aria-expanded=true] svg { transform:rotate(180deg); }
+      @container optimizer-panel (max-width:530px) {
+        .result-top { padding-block:12px 10px; }
+        .hero-family { grid-template-columns:64px auto; gap:4px; }
+        .parent-images { grid-template-columns:40px; gap:2px; }
+      }
       @container optimizer-panel (max-width:440px) {
         .result-top { gap:8px; padding:10px; }
-        .hero-family { grid-template-columns:48px 24px; gap:2px; }
-        .parent-images { grid-template-rows:repeat(2,24px); }
+        .hero-family { grid-template-columns:56px auto; }
+        .parent-images { grid-template-columns:36px; }
         .result-banner { gap:7px; padding:7px 9px; }
         .result-id { font-size:15px; letter-spacing:0; }
         .result-banner .copy-button { padding:0 8px; }
@@ -604,8 +628,12 @@
   .swap-priority{width:30px;height:30px;border-width:2px}
   .factor-option{padding-inline:11px;min-height:40px}
   .factor-option-name,.picked-factor{font-size:15px}
-  .picked-factor{padding:7px 11px}
-  .factor-catalog,.picked-list,.recognition-preview-list{gap:7px}
+  .picked-factor{padding:7px 10px}
+  .factor-catalog,.tier-items,.picked-list,.recognition-preview-list{gap:7px}
+  .tier-block{grid-template-columns:72px minmax(0,1fr)}
+  .tier-caption{flex-direction:column;gap:2px;font-size:13px}
+  .recognition-preview{flex-wrap:wrap}
+  .recognition-preview-list{flex-basis:100%}
 }
 @container optimizer-panel (max-width:530px){
   .priority-suffix{display:none}
@@ -637,9 +665,6 @@
   .role-costume{font-size:10.5px}
   .scope-page,.toggle{gap:4px;font-size:12px}
   .selected-card{gap:4px;padding-inline:5px}
-  .recognition-preview{flex-wrap:wrap}
-  .recognition-preview-list{flex-basis:100%}
-  .recognition-apply{margin-left:auto}
   .subtype-tab{font-size:13px}
   .picked-heading span{order:1;width:100%}
   .priority-item{padding-inline:4px}
@@ -907,12 +932,11 @@
     return tier === ranking.REQUIRED_TIER ? "必需" : ["高", "中", "低"][tier - 1];
   }
 
-  function factorChipContent(factor, stars, selfStars, tier) {
+  function factorChipContent(factor, invalidStars = false) {
+    const { minStars, minSelfStars } = factor;
     const name = factor.virtualGold ? `${factor.name} → ${factor.lowerSkillName}` : factor.name;
-    const required = tier === ranking.REQUIRED_TIER;
-    const label = required ? '<b class="required-tag">必需</b>' : "";
-    const priority = !required && tier !== 1 ? ` · ${tierLabel(tier)}` : "";
-    return `${label}<span>${escapeHtml(name)} ${stars}★${selfStars ? `(本体${selfStars})` : ""}${priority}</span>`;
+    const threshold = invalidStars ? "· 星级待修正" : `${minStars}★${minSelfStars ? `(本体${minSelfStars})` : ""}`;
+    return `<span>${escapeHtml(name)} ${threshold}</span>`;
   }
 
   function renderFactorEditor(item) {
@@ -943,27 +967,39 @@
     </div>`;
   }
 
+  function renderTierBlocks(chips, includeEmpty = false) {
+    const groups = new Map([ranking.REQUIRED_TIER, 1, 2, 3].map(tier => [tier, []]));
+    for (const { tier, html } of chips) groups.get(tier).push(html);
+    return [...groups].map(([tier, items]) => {
+      if (!items.length && !includeEmpty) return "";
+      const name = tier === ranking.REQUIRED_TIER ? "必需" : tierLabel(tier) + "优先级";
+      const count = items.length ? `<span class="tier-count">${items.length}</span>` : "";
+      return `<div class="tier-block${items.length ? "" : " vacant"}" data-factor-tier="${tier}"
+          role="group" aria-label="${name}，${items.length} 项">
+        <div class="tier-label" aria-hidden="true"><span class="tier-caption">${name}${count}</span></div>
+        ${items.length ? `<div class="tier-items">${items.join("")}</div>` : ""}
+      </div>`;
+    }).join("");
+  }
+
   function renderSelectedFactors() {
-    // The entry order is part of search planning. Only sort the display copy.
-    const entries = [...state.selected.entries()].sort(([, a], [, b]) =>
-      Number(b.tier === ranking.REQUIRED_TIER) - Number(a.tier === ranking.REQUIRED_TIER) ||
+    // Keep the original selection order for searches. Sort only the chips inside each group.
+    const chips = [...state.selected.entries()].sort(([, a], [, b]) =>
       state.colorOrder.indexOf(a.colorId) - state.colorOrder.indexOf(b.colorId)
-    );
-    const tiers = [1, 2, 3, ranking.REQUIRED_TIER];
+    ).map(([key, item]) => {
+      const meta = factorVisualMeta(item);
+      const info = `${item.name} · ${selectedFactorSubtitle(item)} · 家系至少 ${item.minStars}★ · 本体至少 ${item.minSelfStars}★ · ${tierLabel(item.tier)}`;
+      const html = `<button type="button" draggable="true" class="picked-factor" data-edit-factor="${escapeHtml(key)}"
+        aria-pressed="${state.editingFactor === key}" aria-label="${escapeHtml(info)}" title="${escapeHtml(info)} · 点击编辑，拖动可改优先级"
+        style="--factor-color:${meta.color};--factor-soft:${meta.soft}">${factorChipContent(item)}</button>`;
+      return { tier:item.tier, html };
+    });
     return `<div class="picked-heading">
-      <b>已选 ${entries.length} 项</b>
-      ${entries.length ? `<span>点因子修改星级和优先级</span>
+      <b>已选 ${chips.length} 项</b>
+      ${chips.length ? `<span>点击编辑，拖到其他框可改优先级</span>
         <button class="reset-factors" id="reset-factors" type="button">${ICONS.reset}重置因子</button>` : '<span>选择因子后可调整星级和优先级</span>'}
     </div>
-    ${entries.length ? `<div class="picked-list" id="picked-list">${entries.map(([key, item]) => {
-      const meta = factorVisualMeta(item);
-      const required = item.tier === ranking.REQUIRED_TIER;
-      const info = `${item.name} · ${selectedFactorSubtitle(item)} · 家系至少 ${item.minStars}★ · 本体至少 ${item.minSelfStars}★ · ${tierLabel(item.tier)}`;
-      return `<button type="button" draggable="true" class="picked-factor${required ? " required" : ""}" data-edit-factor="${escapeHtml(key)}"
-        aria-pressed="${state.editingFactor === key}" aria-label="${escapeHtml(info)}" title="${escapeHtml(info)} · 点击编辑，拖动可改优先级"
-        style="--factor-color:${meta.color};--factor-soft:${meta.soft}">${factorChipContent(item, item.minStars, item.minSelfStars, item.tier)}</button>`;
-    }).join("")}</div>
-    <div class="tier-targets" hidden>${tiers.map(tier => `<span data-factor-tier="${tier}">${tierLabel(tier)}</span>`).join("")}</div>
+    ${chips.length ? `<div class="picked-list" id="picked-list">${renderTierBlocks(chips, true)}</div>
     ${renderFactorEditor(state.selected.get(state.editingFactor))}` : ""}
     ${renderRecognitionNotice()}`;
   }
@@ -1051,6 +1087,7 @@
         merged.set(key, { ...item, factor: { ...(item.factor || item) } });
         continue;
       }
+      current.explicitTier = recognizer.mergeGuideTiers(current.explicitTier, item.explicitTier);
       if (item.explicitTotal) {
         current.minStars = current.explicitTotal
           ? Math.max(current.minStars, item.minStars)
@@ -1067,17 +1104,34 @@
     return [...merged.values()];
   }
 
-  function plannedRecognitionTiers(items) {
-    const newItems = items.filter((item) => !state.selected.has(recognitionItemKey(item)));
-    const planned = recognizer?.planSequentialSkillTiers?.(newItems) || [];
-    return new Map(newItems.map((item, index) => [recognitionItemKey(item), planned[index] ?? 1]));
+  function planRecognition(items) {
+    const added = items.filter(item => !state.selected.has(recognitionItemKey(item)));
+    const labelled = items.some(item => item.explicitTier != null);
+    const sequential = labelled ? [] : recognizer.planSequentialSkillTiers(added);
+    const tierByKey = new Map(added.map((item, i) => [
+      recognitionItemKey(item), item.explicitTier ?? (state.useGuideOrder ? sequential[i] : null) ?? 1
+    ]));
+    return {
+      tierByKey, labelled,
+      canUseOrder:sequential.some(tier => tier != null),
+      retained:items.length - added.length,
+      unlabelled:added.filter(item => item.explicitTier == null).length
+    };
   }
 
-  function newRecognitionSkillCount(items) {
-    return items.filter((item) => {
-      const factor = item.factor || item;
-      return Number(factor?.type) === 4 && !state.selected.has(recognitionItemKey(item));
-    }).length;
+  function renderGuidePriorities(plan) {
+    if (plan.canUseOrder) {
+      const help = state.useGuideOrder ? "前 10 项高，第 11–20 项中，其余低" : "新增技能都设为高";
+      return `<div class="guide-order">
+        <label class="toggle"><input id="use-guide-order" type="checkbox" aria-describedby="guide-order-help" ${state.useGuideOrder ? "checked" : ""}>按技能顺序分档</label>
+        <span id="guide-order-help">${help}</span>
+      </div>`;
+    }
+    if (!plan.labelled) return "";
+    const notes = ["按攻略标注分档"];
+    if (plan.unlabelled) notes.push("未标注的新项设为高");
+    if (plan.retained) notes.push(`${plan.retained} 项沿用已选优先级`);
+    return `<p class="helper">${notes.join("，")}。</p>`;
   }
 
   function recognizedSelection(item, tierByKey) {
@@ -1093,14 +1147,15 @@
     };
   }
 
-  function renderRecognitionItem(item, tierByKey) {
+  function renderRecognitionItem(item, tierByKey, invalidStars) {
     const next = recognizedSelection(item, tierByKey);
     const meta = factorVisualMeta(next);
     const info = `${item.sourceText || next.name} · ${recognitionMatchLabel(item.matchKind)} · ${selectedFactorSubtitle(next)} · ${tierLabel(next.tier)}优先级`;
-    return `<span class="picked-factor preview${next.tier === ranking.REQUIRED_TIER ? " required" : ""}"
+    const html = `<span class="picked-factor preview${invalidStars ? " invalid" : ""}"
       style="--factor-color:${meta.color};--factor-soft:${meta.soft}" title="${escapeHtml(info)}">
-      ${factorChipContent(next, next.minStars, next.minSelfStars, next.tier)}
+      ${factorChipContent(next, invalidStars)}
     </span>`;
+    return { tier:next.tier, html };
   }
 
   function compactRecognitionText(value, maxLength = 24) {
@@ -1136,30 +1191,22 @@
     }
     if (unknown.length) {
       const examples = recognitionExamples(unknown, (item) => typeof item === "string" ? item : item?.sourceText || item?.text || item?.normalized);
-      lines.push(`<p><b>未识别 ${unknown.length} 处：</b>${escapeHtml(examples)}。请检查名称或分隔符。</p>`);
+      const hint = unknown.some(item => /[○◎+]/.test(item.normalized))
+        ? "请核对技能名和 ○、◎、+ 标记。" : "请检查名称或分隔符。";
+      lines.push(`<p><b>未识别 ${unknown.length} 处：</b>${escapeHtml(examples)}。${hint}</p>`);
     }
-    if (errors.length) {
-      const examples = recognitionExamples(errors, recognitionMessage);
-      lines.push(`<p><b>星级或格式错误 ${errors.length} 处：</b>${escapeHtml(examples)}。</p>`);
+    const choices = errors.filter(error => error.code === "factor-choice");
+    if (choices.length) {
+      const examples = recognitionExamples(choices, item => item.sourceText);
+      lines.push(`<p><b>备选方案</b>${escapeHtml(examples)}</p>`);
+      for (const message of new Set(choices.map(recognitionMessage))) lines.push(`<p>${escapeHtml(message)}</p>`);
+    }
+    const invalid = errors.filter(error => error.code !== "factor-choice");
+    if (invalid.length) {
+      const examples = recognitionExamples(invalid, error => recognitionMessage(error).replace(/。$/, ""));
+      lines.push(`<p><b>星级或格式错误 ${invalid.length} 处：</b>${escapeHtml(examples)}。</p>`);
     }
     return `<div class="recognition-issue-summary error" id="recognition-problems" role="alert" tabindex="-1"><b>需要修改 ${total} 处，修正后才能导入</b>${lines.join("")}</div>`;
-  }
-
-  function renderRecognitionAutoSummary(warnings) {
-    if (!warnings.length) return "";
-    const ignored = warnings.filter((item) => String(item?.code || "").startsWith("ignored-"));
-    const duplicates = warnings.filter((item) => item?.code === "duplicate-factor");
-    const other = warnings.filter((item) => !String(item?.code || "").startsWith("ignored-") && item?.code !== "duplicate-factor");
-    const parts = [];
-    if (ignored.length) {
-      const ignoredText = [...new Set(ignored
-        .map((item) => String(item?.text || "").replace(/\s+/g, " ").trim())
-        .filter(Boolean))];
-      parts.push(`<p>忽略 ${ignored.length} 处无效文字</p><p>${escapeHtml(ignoredText.join("、") || "未提供原文")}</p>`);
-    }
-    if (duplicates.length) parts.push(`<p>合并 ${duplicates.length} 个重复因子。</p>`);
-    if (other.length) parts.push(`<p>${other.length} 条其他提示：${escapeHtml(recognitionExamples(other, recognitionMessage))}。</p>`);
-    return `<div class="recognition-issue-summary">${parts.join("")}</div>`;
   }
 
   function renderRecognitionNotice() {
@@ -1178,30 +1225,54 @@
       !result.ambiguous?.length && !result.unknown?.length);
   }
 
+  function renderGuideStyles(result) {
+    if (!result?.styles?.length) return "";
+    const options = result.hasCommon ? ["", ...result.styles] : result.styles;
+    return `<div class="guide-styles" role="group" aria-label="攻略适用跑法">
+      <span>${result.hasCommon ? "通用技能已包含" : "选择跑法"}</span>
+      ${options.map(style => `<button type="button" data-guide-style="${escapeHtml(style)}" aria-pressed="${style === (result.style ?? "")}">${escapeHtml(style || "仅通用")}</button>`).join("")}
+    </div>`;
+  }
+
   function renderRecognitionPreview() {
     const result = state.recognition;
     const hasText = Boolean(state.quickFactorText.trim());
     const staged = state.recognitionBatches.length;
     const items = mergeRecognitionItems(result?.resolved);
-    const tierByKey = plannedRecognitionTiers(items);
+    const batches = result ? [...state.recognitionBatches, result] : state.recognitionBatches;
     const canApply = items.length && (!hasText || currentRecognitionReady());
+    const partial = batches.some(batch => batch.warnings?.some(w => w.code === "table-required"));
+    const applyButton = `<button class="recognition-apply" id="apply-pending-recognition" type="button" ${canApply ? "" : "disabled"}>${partial ? "导入已识别" : "导入"}${items.length ? ` ${items.length} 项` : ""}</button>`;
+    if (!hasText && !staged) {
+      return `<div class="recognition-preview">
+        <div class="recognition-summary"><button type="button" id="fill-example">填入示例</button></div>
+        ${applyButton}
+      </div>`;
+    }
+    const plan = planRecognition(items);
     const summary = hasText && !result ? "正在识别…"
       : staged && hasText ? `共 ${staged + 1} 段 · ${items.length} 项`
       : staged ? `已暂存 ${staged} 段 · ${items.length} 项`
-      : hasText ? `识别到 ${items.length} 项` : "粘贴后自动预览";
+      : `识别到 ${items.length} 项`;
     const problems = renderRecognitionProblems(result?.ambiguous || [], result?.unknown || [], result?.errors || []);
+    // A bad threshold can belong to a lower skill merged into a staged gold skill.
+    const invalidStarKeys = new Set((result?.errors || [])
+      .filter(error => error.field === "minStars" || error.field === "minSelfStars")
+      .map(recognitionItemKey));
+    const empty = result && !result.resolved?.length && (!result.styles?.length || result.style);
+    const chips = items.map(item =>
+      renderRecognitionItem(item, plan.tierByKey, invalidStarKeys.has(recognitionItemKey(item))));
     return `<div class="recognition-summary">
       <strong>${summary}</strong>
       ${staged ? '<button type="button" id="clear-pending-recognition">清空草稿</button>' : ""}
-      ${!hasText && !staged ? '<button type="button" id="fill-example">填入示例</button>' : ""}
       ${currentRecognitionReady() ? '<button type="button" id="stage-factor-recognition">追加一段</button>' : ""}
     </div>
-    ${newRecognitionSkillCount(items) >= 20 ? '<p class="helper">新增技能按原文顺序预排，前 10 项高，第 11–20 项中，第 21 项以后低。已选因子的优先级不变。</p>' : ""}
-    ${problems || (result && !result.resolved?.length ? '<p class="recognition-issue-summary error" role="alert">没有识别到可用因子，请补全名称。</p>' : "")}
-    ${renderRecognitionAutoSummary(result?.warnings || [])}
+    ${renderGuideStyles(result)}
+    ${renderGuidePriorities(plan)}
+    ${problems || (empty ? '<p class="recognition-issue-summary error" role="alert">本段没有可导入的因子，请核对名称或换一段攻略。</p>' : "")}
     <div class="recognition-preview">
-      <div class="recognition-preview-list" aria-label="待导入因子">${items.map(item => renderRecognitionItem(item, tierByKey)).join("")}</div>
-      <button class="recognition-apply" id="apply-pending-recognition" type="button" ${canApply ? "" : "disabled"}>导入${items.length ? ` ${items.length} 项` : ""}</button>
+      <div class="recognition-preview-list" aria-label="待导入因子">${renderTierBlocks(chips)}</div>
+      ${applyButton}
     </div>`;
   }
 
@@ -1278,7 +1349,8 @@
     for (const f of item.misses) {
       const name = escapeHtml(factorName(f));
       if (required(f)) {
-        pinned.push(`<span class="missing-chip required-factor">${requiredLabel(name + " · 未找到")}</span>`);
+        const meta = factorVisualMeta(f);
+        pinned.push(`<span class="missing-chip required-factor" style="--factor-color:${meta.color};--factor-soft:${meta.soft}">${requiredLabel(name + " · 未找到")}</span>`);
       } else {
         missing.push(`<span class="missing-chip">${name}</span>`);
       }
@@ -1306,7 +1378,7 @@
     if (!state.results.length) return "";
     return `
       <section class="section" id="results-section">
-        <div class="results-heading"><h2>推荐列表</h2><span class="result-count">${state.resultContext?.live ? "搜索中 · 分批更新" : `共 ${state.resultTotal} 位候选`}</span></div>
+        <div class="results-heading"><h2>推荐列表</h2>${state.resultContext?.live ? "" : `<span class="result-count">共 ${state.resultTotal} 位候选</span>`}</div>
         ${state.resultContext?.partial ? '<p class="status error">搜索中断，仅展示已取得的部分结果。</p>' : ""}
         <p id="results-stale" class="status" hidden>搜索条件已变更，以下仍为上次结果。</p>
         <div class="result-list">${renderResultCards(0, count)}</div>
@@ -1593,7 +1665,7 @@
     recognitionTimer = null;
   }
 
-  function recognizeQuickFactorText() {
+  function recognizeQuickFactorText(style = state.recognition?.style) {
     cancelRecognition();
     if (!state.quickFactorText.trim()) return;
     try {
@@ -1601,7 +1673,7 @@
       state.factorIndex ??= recognizer.buildCatalogIndex(state.factors, {
         aliases: traditionalNameMap?.buildAliases?.(state.factors) || []
       });
-      state.recognition = recognizer.recognizeFactorText(state.quickFactorText, state.factorIndex);
+      state.recognition = recognizer.recognizeFactorText(state.quickFactorText, state.factorIndex, { style });
     } catch (error) {
       state.recognition = { canApply:false, errors:[error instanceof Error ? error.message : String(error)] };
     }
@@ -1620,7 +1692,8 @@
 
   function stageRecognizedFactors() {
     if (!currentRecognitionReady()) return;
-    state.recognitionBatches.push({ resolved: state.recognition.resolved });
+    const { resolved, warnings } = state.recognition;
+    state.recognitionBatches.push({ resolved, warnings });
     const input = shadow.getElementById("bulk-factor-input");
     input.value = "";
     updateGuideText("");
@@ -1629,6 +1702,7 @@
 
   function clearPendingRecognition() {
     state.recognitionBatches = [];
+    state.useGuideOrder = true;
     const input = shadow.getElementById("bulk-factor-input");
     input.value = "";
     updateGuideText("");
@@ -1640,7 +1714,7 @@
     const resolved = mergeRecognitionItems(state.recognition?.resolved);
     if (!resolved.length) return;
     const before = cloneSelectedMap();
-    const tierByKey = plannedRecognitionTiers(resolved);
+    const { tierByKey } = planRecognition(resolved);
     let added = 0;
     let updated = 0;
     let unchanged = 0;
@@ -1661,6 +1735,7 @@
     state.importUndo = changed ? { kind: "import", selected: before } : null;
     const batchCount = state.recognitionBatches.length + (state.recognition ? 1 : 0);
     state.recognitionBatches = [];
+    state.useGuideOrder = true;
     state.recognition = null;
     state.quickFactorText = "";
     state.guideOpen = false;
@@ -1721,6 +1796,7 @@
     state.resultTotal = 0;
     state.recognition = null;
     state.recognitionBatches = [];
+    state.useGuideOrder = true;
     state.quickFactorText = "";
     state.importUndo = undo;
     state.recognitionNotice = {
@@ -1737,10 +1813,14 @@
   function bindSelectedFactors(container) {
     let draggedKey = null;
     function refresh(focusSelector) {
-      const scroll = shadow.getElementById("picked-list")?.scrollTop || 0;
+      const scroll = new Map();
+      for (const list of container.querySelectorAll(".tier-items")) {
+        if (list.scrollTop) scroll.set(list.parentElement.dataset.factorTier, list.scrollTop);
+      }
       container.innerHTML = renderSelectedFactors();
-      const list = shadow.getElementById("picked-list");
-      if (list) list.scrollTop = scroll;
+      for (const list of container.querySelectorAll(".tier-items")) {
+        list.scrollTop = scroll.get(list.parentElement.dataset.factorTier) || 0;
+      }
       if (focusSelector) container.querySelector(focusSelector)?.focus({ preventScroll:true });
     }
     function editFactor(key, field, value, focusSelector) {
@@ -1750,6 +1830,16 @@
       item[field] = value;
       savePreferences();
       refresh(focusSelector);
+      if (field === "tier") {
+        // Reveal the moved chip without scrolling the editor off the panel.
+        const chip = container.querySelector(`[data-edit-factor="${CSS.escape(key)}"]`);
+        if (chip) {
+          const list = chip.parentElement;
+          const bottom = chip.offsetTop + chip.offsetHeight;
+          if (chip.offsetTop < list.scrollTop) list.scrollTop = chip.offsetTop;
+          else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+        }
+      }
       if (state.guideOpen) refreshRecognitionPreview();
     }
     container.addEventListener("click", (event) => {
@@ -1787,8 +1877,6 @@
       draggedKey = null;
       container.querySelector(".dragging")?.classList.remove("dragging");
       container.querySelector(".factor-drop-active")?.classList.remove("factor-drop-active");
-      const targets = container.querySelector(".tier-targets");
-      if (targets) targets.hidden = true;
     }
     container.addEventListener("dragstart", (event) => {
       const chip = event.target.closest("[data-edit-factor]");
@@ -1797,9 +1885,12 @@
       event.dataTransfer.effectAllowed = "move";
       event.dataTransfer.setData("text/plain", draggedKey);
       chip.classList.add("dragging");
-      container.querySelector(".tier-targets").hidden = false;
     });
     container.addEventListener("dragend", clearDrag);
+    container.addEventListener("dragleave", (event) => {
+      const block = event.target.closest("[data-factor-tier]");
+      if (block && !block.contains(event.relatedTarget)) block.classList.remove("factor-drop-active");
+    });
     container.addEventListener("dragover", (event) => {
       if (!draggedKey) return;
       const target = event.target.closest("[data-factor-tier]");
@@ -1828,9 +1919,26 @@
         recognizeQuickFactorText();
       }
     });
-    shadow.getElementById("recognition-feedback").addEventListener("click", (event) => {
+    const feedback = shadow.getElementById("recognition-feedback");
+    feedback.addEventListener("change", event => {
+      if (event.target.id !== "use-guide-order") return;
+      state.useGuideOrder = event.target.checked;
+      const list = feedback.querySelector(".recognition-preview-list");
+      const scroll = list.scrollTop;
+      refreshRecognitionPreview();
+      feedback.querySelector(".recognition-preview-list").scrollTop = scroll;
+      shadow.getElementById("use-guide-order")?.focus({ preventScroll:true });
+    });
+    feedback.addEventListener("click", (event) => {
       const button = event.target.closest("button");
       if (!button || button.disabled) return;
+      const style = button.dataset?.guideStyle;
+      if (style !== undefined && state.recognition?.styles?.length &&
+          (style === "" || state.recognition.styles.includes(style))) {
+        recognizeQuickFactorText(style);
+        feedback.querySelector('[data-guide-style][aria-pressed="true"]')?.focus?.({ preventScroll:true });
+        return;
+      }
       if (button.id === "fill-example") {
         input.value = GUIDE_EXAMPLE;
         updateGuideText(input.value);

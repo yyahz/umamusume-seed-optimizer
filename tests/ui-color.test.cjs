@@ -44,7 +44,7 @@ test("result cards keep names, star values, and the copy action compact", () => 
 test("required factors use a distinct gold label and a red warning for both kinds of unmet requirements", () => {
   assert.match(contentSource, /\.required-tag\s*\{[^}]*background:#ffcb4b; color:#512e00;[^}]*white-space:nowrap/);
   assert.match(contentSource, /\.required-factor:is\(\.shortfall,\.missing-chip\) \.required-tag\s*\{[^}]*background:#bd3446; color:white/);
-  assert.match(contentSource, /\.required-name\s*\{[^}]*min-width:0/);
+  assert.match(contentSource, /\.required-name\s*\{[^}]*min-width:0[^}]*background:var\(--factor-soft\)/);
   assert.match(contentSource, /\.factor-chip-list \.required-factor\s*\{[^}]*max-width:100%/);
 });
 
@@ -53,8 +53,17 @@ test("result cards show the body and both parent portraits from the search respo
   assert.match(contentSource, /class="hero-family"/);
   assert.match(contentSource, /class="parent-images"/);
   assert.match(contentSource, /class="parent-image"/);
-  assert.match(contentSource, /\.hero-family\s*\{[^}]*grid-template-columns:64px 32px/);
-  assert.match(contentSource, /\.parent-images\s*\{[^}]*grid-template-rows:repeat\(2,32px\)/);
+  assert.match(contentSource, /\.hero-image,\.parent-image\s*\{[^}]*aspect-ratio:1[^}]*object-fit:contain/);
+});
+
+test("parent portraits share one row on wide cards and stack on narrow panels", () => {
+  assert.match(contentSource, /\.hero-family\s*\{[^}]*grid-template-columns:73px auto/);
+  assert.match(contentSource, /\.parent-images\s*\{[^}]*grid-template-columns:repeat\(2,52px\)/);
+  const queries = contentSource.split("@container optimizer-panel");
+  for (const [width, size] of [[530, 40], [440, 36]]) {
+    const query = queries.find(css => css.trimStart().startsWith(`(max-width:${width}px)`) && css.includes(".parent-images"));
+    assert.ok(query?.includes(`.parent-images { grid-template-columns:${size}px;`), `expected stacked parents at ${width}px`);
+  }
 });
 
 test("selected factors can be reset in one click and restored", () => {
@@ -66,8 +75,8 @@ test("selected factors can be reset in one click and restored", () => {
   assert.match(contentSource, /state\.results = Array\.isArray\(undo\.results\)/);
 });
 
-test("all factor colors expose required after high, medium, and low", () => {
-  assert.match(contentSource, /const tiers = \[1, 2, 3, ranking\.REQUIRED_TIER\]/);
+test("required leads the group list and the existing editor offers all four priorities", () => {
+  assert.match(contentSource, /new Map\(\[ranking\.REQUIRED_TIER, 1, 2, 3\]/);
   assert.match(contentSource, /const tierOptions = \[1, 2, 3, ranking\.REQUIRED_TIER\]/);
   assert.match(contentSource, /tier === ranking\.REQUIRED_TIER \? "必需" : \["高", "中", "低"\]\[tier - 1\]/);
   assert.match(contentSource, /tierLabel\(value\)/);
@@ -142,9 +151,10 @@ test("bulk recognition accumulates batches and applies sequential skill priority
   assert.match(contentSource, /id="stage-factor-recognition"/);
   assert.match(contentSource, /id="apply-pending-recognition"/);
   assert.match(contentSource, /id="clear-pending-recognition"/);
-  assert.match(contentSource, /planSequentialSkillTiers\?\.\(newItems\)/);
-  assert.match(contentSource, /前 10 项高，第 11–20 项中，第 21 项以后低/);
-  assert.match(contentSource, /factorChipContent\(next, next\.minStars, next\.minSelfStars, next\.tier\)/);
+  assert.match(contentSource, /id="use-guide-order" type="checkbox"/);
+  assert.match(contentSource, /前 10 项高，第 11–20 项中，其余低/);
+  assert.match(contentSource, /新增技能都设为高/);
+  assert.match(contentSource, /按攻略标注分档/);
   assert.match(contentSource, /tierByKey\.get\(key\) \?\? 1/);
   assert.match(contentSource, /state\.recognitionBatches = \[\]/);
 });
@@ -184,16 +194,17 @@ test("recognition labels distinguish proportional long-name OCR correction", () 
   assert.match(contentSource, /fuzzy-multi[^\n]+长名称多字容错/);
 });
 
-test("long recognition previews stay compact and aggregate repeated notices", () => {
-  assert.match(contentSource, /\.recognition-preview-list\s*\{[^}]*max-height:200px[^}]*overflow-y:auto/);
+test("previews use tier groups and reserve the message panel for blocking errors", () => {
+  assert.match(contentSource, /\.recognition-preview-list\s*\{[^}]*max-height:clamp[^}]*overflow-y:auto/);
+  assert.match(contentSource, /\.picked-list \.tier-items\s*\{[^}]*max-height:clamp[^}]*overflow-y:auto/);
   assert.match(contentSource, /\.picked-factor\s*\{[^}]*overflow-wrap:anywhere/);
   assert.match(contentSource, /aria-label="待导入因子"/);
   assert.match(contentSource, /function renderRecognitionProblems\(ambiguous, unknown, errors\)/);
-  assert.match(contentSource, /function renderRecognitionAutoSummary\(warnings\)/);
-  assert.match(contentSource, /忽略 \$\{ignored\.length\} 处无效文字/);
-  assert.match(contentSource, /ignoredText\.join\("、"\)/);
-  assert.equal(contentSource.includes("<b>忽略 ${ignored.length} 处无效文字</b>"), false);
-  assert.equal(contentSource.includes("已自动处理 ${warnings.length} 处，不影响导入"), false);
+  assert.doesNotMatch(contentSource, /renderRecognitionAutoSummary|自动纠错 · |跳过不推荐项 · |查看未导入的攻略文字|showHigh/);
+  assert.match(contentSource, /\.tier-block\.vacant\s*\{[^}]*border-style:dashed/);
+  assert.match(contentSource, /\.tier-block\.factor-drop-active/);
+  assert.match(contentSource, /\.tier-block\[data-factor-tier="4"\]/);
+  assert.doesNotMatch(contentSource, /class="factor-tier|tier-targets/);
   assert.match(contentSource, /需要修改 \$\{total\} 处，修正后才能导入/);
   assert.match(contentSource, /id="recognition-problems" role="alert" tabindex="-1"/);
   assert.equal(contentSource.includes("<b>识别提示</b>"), false);
