@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
 const ranking = require("../ranking.js");
+const { buildSearchPayload } = require("../page-bridge.js");
 const { createSearchRequestGuard } = require("../request-guard.js");
 
 const speed = { type: 1, num: 1, tier: 4, minStars: 6, minSelfStars: 2 };
@@ -690,21 +691,28 @@ const source = fs.readFileSync(path.join(__dirname, "..", "content.js"), "utf8")
 function harness(reply) {
   const state = {
     selected: new Map([["1:1", { ...speed }]]), selectedRoleIds: new Set(["101"]),
-    colorOrder: ranking.DEFAULT_COLOR_ORDER, depth: 2, filterFull: true, results: []
+    colorOrder: ranking.DEFAULT_COLOR_ORDER, depth: 2, minWinRaceCount: 0, filterFull: true, results: []
   };
   const guard = createSearchRequestGuard({ minimumIntervalMs: 0, intervalJitterMs: 0, maximumRetries: 0 });
   const elements = { status: {}, searchButton: {}, searchLabel: {}, stopButton: {}, body: {} };
   const notice = {};
   const calls = [];
-  const functions = ["searchCandidates", "responseRecords", "preferenceDocument", "apiError", "effectiveDepth", "updateActionBar"];
+  const functions = ["searchCandidates", "responseRecords", "preferenceDocument", "apiError", "effectiveDepth", "updateActionBar", "bindMinWins"];
+  const events = {}, saved = [];
+  const winsInput = {
+    value: "", validationMessage: "", validity: { valid: true, badInput: false },
+    addEventListener(type, handler) { events[type] = handler; },
+    setCustomValidity(message) { this.validationMessage = message; this.validity.valid = !message; }
+  };
   const definitions = functions.map(name => {
     const at = source.search(new RegExp("  (?:async )?function " + name + "\\("));
     assert.notEqual(at, -1);
     return source.slice(at, source.indexOf("\n  }", at) + 4);
   });
-  const run = vm.runInNewContext(definitions.join("\n") + "\nsearchCandidates", {
+  const run = vm.runInNewContext(definitions.join("\n") + "\nbindMinWins(winsInput); searchCandidates", {
     AbortController, state, ranking, elements, searchGuard: guard, RESULT_LIMIT: 80, CARD_BATCH_SIZE: 10, MANY_FACTOR_COOLDOWN_THRESHOLD: 15,
-    shadow: { getElementById: id => id === "results-stale" ? notice : null },
+    shadow: { getElementById: id => id === "results-stale" ? notice : id === "min-wins" ? winsInput : null },
+    winsInput, savePersistentPreferences() { saved.push(state.minWinRaceCount); },
     cooldownSeconds: () => 0, scheduleCooldownRender() {}, refreshSeedTab() {},
     bridgeRequest: async (action, payload) => {
       assert.equal(action, "SEARCH_PAGE");
@@ -712,8 +720,103 @@ function harness(reply) {
       return reply(calls.length, state, payload);
     }
   });
-  return { run, state, calls, elements, notice, guard };
+  function enterWins(value, badInput = false) {
+    winsInput.value = value;
+    winsInput.validity.badInput = badInput;
+    events.input();
+  }
+  return { run, state, calls, elements, notice, guard, enterWins, winsInput, saved, blur: events.blur };
 }
+
+function winningCard(id, wins, ...factors) {
+  const result = card(id, ...factors);
+  result.hero_card.win_race_count = wins;
+  return result;
+}
+
+test("typing wins validates before search and never turns an invalid edit into an unlimited query", async () => {
+  const h = harness(() => ({ code: 0, data: { records: [winningCard("ok", 23, speed)], has_next_page: false } }));
+  h.enterWins("023");
+  assert.deepEqual(h.saved, [23]);
+  assert.equal(h.calls.length, 0);
+  await h.run();
+  assert.equal(h.state.resultTotal, 1);
+  h.enterWins("24");
+  assert.equal(h.notice.hidden, false);
+  for (const input of ["-1", "2.5", "1e2", "9007199254740992", ""]) {
+    h.enterWins(input, input === ""); // A lone minus sign gives an empty value and badInput.
+    assert.equal(h.elements.searchButton.disabled, true);
+    assert.match(h.elements.status.textContent, /最低胜场/);
+    await h.run();
+    assert.equal(h.calls.length, 2);
+    assert.equal(h.state.minWinRaceCount, 24);
+  }
+  assert.deepEqual(h.saved, [23, 24]);
+  h.enterWins("23");
+  assert.equal(h.notice.hidden, true);
+  assert.equal(h.elements.searchButton.disabled, false);
+  h.enterWins("0");
+  h.blur();
+  assert.equal(h.winsInput.value, "");
+  assert.equal(h.state.minWinRaceCount, 0);
+  h.enterWins("37");
+  h.enterWins("");
+  assert.deepEqual(h.saved, [23, 24, 23, 0, 37, 0]);
+});
+
+test("minimum wins keeps legacy unlimited cache keys and separates filtered pages on the same search", async () => {
+  const records = [card("missing", speed), winningCard("low", 22, speed), winningCard("pass", "23", speed)];
+  const h = harness(() => ({ code: 0, data: { records, has_next_page: false } }));
+  for (const [wins, hits, count] of [[0, 3, 2], [23, 1, 4], [24, 0, 6], [23, 1, 6], [0, 3, 6]]) {
+    h.enterWins(wins ? String(wins) : "");
+    await h.run();
+    assert.equal(h.calls.length, count);
+    assert.equal(h.state.resultTotal, hits);
+    assert.equal(h.state.resultContext.minWinRaceCount, wins);
+    assert.equal(h.notice.hidden, true);
+    if (wins) assert.ok(h.state.status.includes("至少 " + wins + " 胜"));
+    if (wins === 23) assert.equal(h.state.results[0].candidate.role_id, "pass");
+    if (wins === 24) assert.match(h.state.status, /降低最低胜场/);
+  }
+  assert.equal(records.length, 3);
+  for (const [i, request] of h.calls.entries()) {
+    const wins = [0, 23, 24][Math.floor(i / 2)];
+    assert.equal(Object.hasOwn(request, "minWinRaceCount"), wins > 0);
+    assert.equal(buildSearchPayload(request).min_win_race_count, wins || undefined);
+  }
+  assert.match(h.state.status, /复用 2 页缓存/);
+});
+
+test("filtered-out first pages remain pageable and never reach preview or the candidate pool", async () => {
+  const pool = new Map(), preview = [], pages = [];
+  const rows = [winningCard("low", 19, speed), card("unknown", speed)];
+  await ranking.discoverCandidates({ desiredFactors: [speed], minWinRaceCount: 20, depth: 2 }, pool, async (plan, page) => {
+    pages.push(page);
+    return { records: page === 1 ? rows : [winningCard("ok", 20, speed)], hasNext: page === 1 };
+  }, batch => preview.push(...batch.records.map(record => record.role_id)));
+  assert.deepEqual(pages, [1, 1, 2, 2]);
+  assert.deepEqual(preview, ["ok", "ok"]);
+  assert.deepEqual([...pool.keys()], ["ok"]);
+  assert.equal(rows.length, 2);
+});
+
+test("changing wins mid-search keeps a single threshold through quality probes and marks the snapshot stale", async () => {
+  const h = harness(i => {
+    if (i === 1) h.enterWins("38");
+    const records = [winningCard(i, 37, ...goals), winningCard("low-" + i, 36, ...goals)];
+    return { code: 0, data: { records, has_next_page: true } };
+  });
+  h.state.selected = new Map(goals.map(f => [ranking.factorKey(f.type, f.num), f]));
+  h.enterWins("37");
+  h.state.highQuality = true;
+  await h.run();
+  assert.ok(h.calls.every(p => p.minWinRaceCount === 37));
+  assert.match(h.state.status, /高质量搜索加查 \d+ 页/);
+  assert.equal(h.state.resultTotal, h.calls.length);
+  assert.equal(h.state.resultContext.minWinRaceCount, 37);
+  assert.equal(h.notice.hidden, false);
+  assert.match(h.elements.status.textContent, /条件已变更/);
+});
 
 test("a risk response on a reallocated ordinary page stops before the next combination", async () => {
   const guide = longGuide.slice(0, 8);
@@ -786,6 +889,44 @@ test("in-flight changes leave the entire search on its original snapshot and mar
   assert.equal(h.state.results[0].requiredSatisfiedCount, 1);
   assert.equal(h.notice.hidden, false);
   assert.match(h.elements.status.textContent, /条件已变更/);
+});
+
+test("white base scores never introduce unrelated cards into ordinary or cached recommendations", async () => {
+  const extra = { type: 6, num: 300, minStars: 6 };
+  const h = harness(() => ({ code: 0, data: { records: [
+    card("only-white", extra), card("zero", { ...speed, minStars: 0, minSelfStars: 0 }, extra),
+    card("thin", speed), card("rich", speed, extra)
+  ] } }));
+  h.state.selected.get("1:1").tier = 1;
+  for (let i = 0; i < 2; i++) {
+    await h.run();
+    assert.equal(h.state.resultTotal, 2);
+    assert.deepEqual(Array.from(h.state.results, r => r.candidate.role_id), ["rich", "thin"]);
+    assert.ok(h.state.results[0].score > h.state.results[1].score);
+  }
+  assert.equal(h.calls.length, 2);
+});
+
+test("a stronger white base discovered on quality pages reaches the final ranking and cached replay", async () => {
+  const extra = { type: 6, num: 300, minStars: 6 };
+  const ordinaryBudget = ranking.planQueries({ desiredFactors: goals }).length * ranking.MAX_SEARCH_DEPTH;
+  const h = harness(i => {
+    const record = i <= ordinaryBudget ? card(i, ...goals) : card(i, ...goals, extra);
+    return { code: 0, data: { records: [record, card("unrelated", extra)], has_next_page: true } };
+  });
+  h.state.selected = new Map(goals.map(f => [ranking.factorKey(f.type, f.num), f]));
+  h.state.highQuality = true;
+  await h.run();
+  const requests = h.calls.length;
+  assert.ok(requests > ordinaryBudget);
+  assert.equal(h.state.resultTotal, requests);
+  const first = h.state.results[0];
+  assert.ok(first.candidate.role_id > ordinaryBudget);
+  assert.ok(first.score > ranking.scoreCandidate(card(0, ...goals), { desiredFactors: goals }).score);
+  await h.run();
+  assert.equal(h.calls.length, requests);
+  assert.equal(h.state.results[0].candidate.role_id, first.candidate.role_id);
+  assert.equal(h.state.results[0].score, first.score);
 });
 
 test("keep near misses but discard unrelated recommendations, including on a cache-only rerun", async () => {

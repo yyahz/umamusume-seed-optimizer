@@ -15,9 +15,24 @@
     { id: "white", name: "白因子", types: [4, 5, 6] }
   ]);
   const DEFAULT_COLOR_ORDER = Object.freeze(COLOR_DEFINITIONS.map((item) => item.id));
-  const COLOR_WEIGHTS = Object.freeze([8, 4, 2, 1]);
+  const COLOR_WEIGHTS = Object.freeze([5, 3.5, 2, 1]);
   const REQUIRED_TIER = 4;
   const TIER_WEIGHTS = Object.freeze({ 1: 9, 2: 3, 3: 1 });
+  const WHITE_BASE_LIMIT = 0.015;
+  // Exact toolbox skill names. Use the catalog number only for nameless records.
+  const SKILL_WHITE_WEIGHTS = new Map();
+  for (const [num, name, weight] of [
+    [20161, "翘尾巴", 2],
+    [20051, "最后冲刺", 2],
+    [21009, "比赛的真谛·耐", 2],
+    [20166, "游戏到此为止！", 2],
+    [20033, "弯道能手○", 1.5],
+    [20036, "直线能手", 1.5],
+    [20255, "快速", 1.5]
+  ]) {
+    SKILL_WHITE_WEIGHTS.set(name, weight);
+    SKILL_WHITE_WEIGHTS.set(num, weight);
+  }
   const MIN_FACTOR_STARS = 1;
   const MAX_FACTOR_STARS = 9;
   const MIN_SELF_STARS = 0;
@@ -66,6 +81,15 @@
       MAX_SELF_STARS,
       Math.max(MIN_SELF_STARS, Math.trunc(toFiniteNumber(value, fallback)))
     );
+  }
+
+  function clampMinWinRaceCount(value, fallback = 0) {
+    if (typeof value === "string") {
+      const digits = value.trim();
+      if (!/^\d*$/.test(digits)) return fallback;
+      value = Number(digits);
+    }
+    return Number.isSafeInteger(value) && value >= 0 ? value : fallback;
   }
 
   function clampTier(value, fallback = 2, allowRequired = false) {
@@ -175,16 +199,63 @@
       });
   }
 
-  function softFactorStrength(preference, stars, selfStars, meetsThreshold) {
-    if (meetsThreshold) {
-      return 0.85
-        + 0.1 * Math.min(stars, MAX_FACTOR_STARS) / MAX_FACTOR_STARS
-        + 0.05 * Math.min(selfStars, MAX_SELF_STARS) / MAX_SELF_STARS;
+  function saturation(value, half) {
+    return value / (value + half);
+  }
+
+  function whiteBaseQuality(indexed) {
+    let skills = 0, skillStars = 0, races = 0, raceStars = 0, scenarios = 0, scenarioStars = 0;
+    for (const factor of indexed.values()) {
+      const type = Number(factor.type);
+      if (type !== 4 && type !== 5 && type !== 6) continue;
+      const stars = candidateFactorStars(factor);
+      if (!stars) continue;
+      if (type === 4) {
+        const key = factor.name || factor.factor_name || Number(candidateFactorNumber(factor));
+        const weight = SKILL_WHITE_WEIGHTS.get(key) ?? 1;
+        skills += weight;
+        skillStars += stars * weight;
+      }
+      if (type === 5) { races++; raceStars += stars; }
+      if (type === 6) { scenarios++; scenarioStars += stars; }
     }
-    const familyProgress = Math.min(stars / preference.minStars, 1);
-    if (!preference.minSelfStars) return 0.7 * familyProgress;
-    const selfProgress = Math.min(selfStars / preference.minSelfStars, 1);
-    return 0.7 * (familyProgress + selfProgress) / 2;
+    return 0.40 * (0.50 * saturation(scenarios, 1.5) + 0.50 * saturation(scenarioStars, 4))
+      + 0.45 * (0.65 * saturation(skills, 10) + 0.35 * saturation(skillStars, 20))
+      + 0.15 * (0.60 * saturation(races, 4) + 0.40 * saturation(raceStars, 8));
+  }
+
+  function whiteStarBonus(count) {
+    return Math.min(0.04, 1 / count);
+  }
+
+  function ordinaryFactorStrength(preference, stars, selfStars, meetsThreshold, whiteTierSize) {
+    if (!stars) return 0;
+    const { colorId, minStars, minSelfStars } = preference;
+    if (meetsThreshold) {
+      const family = Math.min(stars, MAX_FACTOR_STARS) / MAX_FACTOR_STARS;
+      if (colorId === "green") {
+        if (!selfStars) return 0.74 + 0.07 * family;
+        const self = Math.min(selfStars, MAX_SELF_STARS);
+        // The two grandparents can add at most six stars. Even inconsistent
+        // totals must not let a lower self level overtake a higher one.
+        const total = Math.min(stars, self + 2 * MAX_SELF_STARS);
+        return 0.88 + 0.08 * self / MAX_SELF_STARS + 0.04 * total / MAX_FACTOR_STARS;
+      }
+      if (colorId === "white") {
+        // All star bonuses in one tier together are worth less than one
+        // missing target, even when a long guide puts 30+ skills in that tier.
+        const bonus = whiteStarBonus(whiteTierSize[preference.tier]);
+        return 1 - bonus * (1 - family);
+      }
+      return 0.95 + 0.05 * family;
+    }
+    const family = Math.min(stars / minStars, 1);
+    const self = minSelfStars ? Math.min(selfStars / minSelfStars, 1) : family;
+    if (colorId === "blue" || colorId === "red") {
+      const progress = minSelfStars ? 0.7 * family + 0.3 * self : family;
+      return 0.65 * progress ** 1.5;
+    }
+    return 0.7 * (family + self) / 2;
   }
 
   function emptyTierStats() {
@@ -196,11 +267,41 @@
     const desired = (preferences?.desiredFactors || [])
       .map(normalizedPreference)
       .filter((item) => item.colorId);
+    const whiteTierSize = [0, 0, 0, 0];
+    for (const item of desired) {
+      if (item.colorId === "white" && item.tier !== REQUIRED_TIER) whiteTierSize[item.tier]++;
+    }
+    let activeColorWeight = 0;
     const groups = colorOrder.map((colorId, index) => {
       const group = desired.filter(item => item.colorId === colorId);
-      return { colorId, group, keys: group.map(f => factorKey(f.type, f.num)), weight: COLOR_WEIGHTS[index] };
+      const available = group.reduce((sum, item) => sum + (TIER_WEIGHTS[item.tier] || 0), 0);
+      const weight = available ? COLOR_WEIGHTS[index] : 0;
+      activeColorWeight += weight;
+      return { colorId, group, keys: group.map(f => factorKey(f.type, f.num)), weight, available };
     }).filter(entry => entry.group.length);
-    return { groups, requestedCount: desired.length };
+    let whiteBaseWeight = activeColorWeight ? WHITE_BASE_LIMIT : 0;
+    for (const { colorId, group, weight, available } of groups) {
+      if (!weight) continue;
+      const unit = weight / activeColorWeight / available;
+      if (colorId === "white") {
+        const tier = whiteTierSize.findIndex(count => count > 0);
+        const count = whiteTierSize[tier];
+        const step = unit * TIER_WEIGHTS[tier];
+        // Leave room for the existing star bonus too. On long lists a missing
+        // item can already recover most of a step through the other 9-star hits.
+        const gap = 1 - count * whiteStarBonus(count) * (1 - 1 / MAX_FACTOR_STARS);
+        whiteBaseWeight = Math.min(whiteBaseWeight, step * 0.45, step * gap * (1 - WHITE_BASE_LIMIT));
+      }
+      if (colorId === "green") {
+        // Even a low-weight green target must favor a passing main 1★ over
+        // two ancestors alone (a strength difference of at least 0.124).
+        for (const item of group) {
+          if (item.tier === REQUIRED_TIER || item.minSelfStars) continue;
+          whiteBaseWeight = Math.min(whiteBaseWeight, unit * TIER_WEIGHTS[item.tier] * 0.12);
+        }
+      }
+    }
+    return { groups, requestedCount: desired.length, whiteTierSize, activeColorWeight, whiteBaseWeight };
   }
 
   function scoreCandidate(candidate, preferences) {
@@ -236,16 +337,15 @@
     let matchedCount = 0;
     const satisfied = [];
     let weightedScore = 0;
-    let activeColorWeight = 0;
+    const { activeColorWeight, whiteBaseWeight } = prepared;
     let requiredRequestedCount = 0;
     let requiredSatisfiedCount = 0;
 
-    for (const { colorId, group, keys, weight } of prepared.groups) {
+    for (const { colorId, group, keys, weight, available } of prepared.groups) {
       let earned = 0;
-      let available = 0;
       const ordinary = emptyTierStats();
       const required = emptyTierStats();
-      const hardColor = colorId === "blue" || colorId === "red";
+      const trackStarGap = colorId === "blue" || colorId === "red";
       let totalSatisfied = 0;
       let selfSatisfied = 0;
 
@@ -264,19 +364,16 @@
         if (meetsThreshold) stats.satisfied += 1;
         if (meetsTotalThreshold) totalSatisfied += 1;
         if (selfStars >= preference.minSelfStars) selfSatisfied += 1;
-        if (hardColor && !meetsThreshold) {
+        if (trackStarGap && !meetsThreshold) {
           // Self stars also count toward the family total. Don't charge the same gap twice.
           stats.starGap += tierWeight * Math.max(preference.minStars - stars, preference.minSelfStars - selfStars);
         }
         if (!isRequired) {
-          available += tierWeight;
-          const strength = hardColor ? Number(meetsThreshold)
-            : softFactorStrength(preference, stars, selfStars, meetsThreshold);
-          earned += tierWeight * strength;
+          earned += tierWeight * ordinaryFactorStrength(preference, stars, selfStars, meetsThreshold, prepared.whiteTierSize);
         }
         stats.weightedTotalStars += tierWeight * stars;
-        stats.weightedSelfStars += tierWeight * selfStars;
-        if (actual) {
+        if (colorId === "green" || preference.minSelfStars) stats.weightedSelfStars += tierWeight * selfStars;
+        if (stars > 0) {
           stats.matched += 1;
           matchedCount++;
           if (!detailed) {
@@ -303,9 +400,7 @@
       requiredSatisfiedCount += required.satisfied;
       // A required-only color has a displayable pass rate but no preference weight.
       const groupFraction = available ? earned / available : required.satisfied / required.requested;
-      const colorWeight = available ? weight : 0;
-      weightedScore += groupFraction * colorWeight;
-      activeColorWeight += colorWeight;
+      weightedScore += groupFraction * weight;
       breakdown[colorId] = {
         score: Math.round(groupFraction * 1000) / 10,
         ordinary,
@@ -315,14 +410,19 @@
         totalSatisfied,
         selfSatisfied,
         requested: group.length,
-        weight: colorWeight
+        weight
       };
     }
 
-    const score = activeColorWeight ? weightedScore / activeColorWeight * 100
+    const quality = whiteBaseQuality(candidateFactors);
+    const baseScore = activeColorWeight ? weightedScore / activeColorWeight * 100
       : requiredRequestedCount ? requiredSatisfiedCount / requiredRequestedCount * 100 : 0;
+    const score = matchedCount ? baseScore * (1 - whiteBaseWeight) + 100 * quality * whiteBaseWeight : 0;
     return {
       candidate,
+      baseScore: Math.round(baseScore * 10) / 10,
+      whiteBaseWeight,
+      whiteBaseQuality: quality,
       score: Math.round(score * 10) / 10,
       breakdown,
       matches,
@@ -338,7 +438,8 @@
   }
 
   function rankCandidates(candidates, preferences) {
-    const scores = (Array.isArray(candidates) ? candidates : []).map(candidate => scoreCandidate(candidate, preferences));
+    const scorer = createSearchScorer(preferences);
+    const scores = (Array.isArray(candidates) ? candidates : []).map(scorer.details);
     return sortScores(scores, preferences);
   }
 
@@ -358,12 +459,13 @@
           const rightColor = right.breakdown[colorId];
           const a = leftColor[tierGroup];
           const b = rightColor[tierGroup];
+          const selfDelta = b.weightedSelfStars - a.weightedSelfStars;
+          const familyDelta = b.weightedTotalStars - a.weightedTotalStars;
           const delta = (tierGroup === "ordinary" && rightColor.score - leftColor.score)
             || b.satisfied - a.satisfied
             || a.starGap - b.starGap
             || b.matched - a.matched
-            || b.weightedTotalStars - a.weightedTotalStars
-            || b.weightedSelfStars - a.weightedSelfStars;
+            || (colorId === "green" ? selfDelta || familyDelta : familyDelta || selfDelta);
           if (delta) return delta;
         }
       }
@@ -372,6 +474,9 @@
       }
       if (right.matchedCount !== left.matchedCount) {
         return right.matchedCount - left.matchedCount;
+      }
+      if (left.matchedCount && right.whiteBaseQuality !== left.whiteBaseQuality) {
+        return right.whiteBaseQuality - left.whiteBaseQuality;
       }
       const rightWins = toFiniteNumber(right.candidate?.hero_card?.win_race_count, 0);
       const leftWins = toFiniteNumber(left.candidate?.hero_card?.win_race_count, 0);
@@ -797,6 +902,7 @@
   }
 
   async function discoverCandidates(preferences, candidates, fetchPage, onPage, scorer = createSearchScorer(preferences)) {
+    const minWins = clampMinWinRaceCount(preferences.minWinRaceCount);
     const extraBudget = preferences.highQuality === true ? qualityPageLimit(preferences.depth) : 0;
     const plans = planQueries(preferences, Infinity);
     // With more than twelve factors both baseline and combined are present.
@@ -815,10 +921,14 @@
       const page = ++group.page;
       const result = await fetchPage(group.plan, page, ++completed, budget);
       group.hasNext = result.hasNext;
+      // A loose server match must not enter the preview or guide later probes.
+      // Keep the original cached page and the server's pagination flag intact.
+      const records = minWins ? result.records.filter(candidate =>
+        toFiniteNumber(candidate?.hero_card?.win_race_count) >= minWins) : result.records;
       if (group.plan.id === "combined" && page === 1) {
-        if (focus && looseCombination(result.records, focus.filters)) focus = null;
-        if (focus) diluted = dilutedTypes(result.records, group.plan);
-        else if (extraBudget) group.loose = looseCombination(result.records, group.plan.filters);
+        if (focus && looseCombination(records, focus.filters)) focus = null;
+        if (focus) diluted = dilutedTypes(records, group.plan);
+        else if (extraBudget) group.loose = looseCombination(records, group.plan.filters);
       }
       // A later page in this run may come from an older cache entry.
       const fetchedAt = result.fetchedAt ?? (result.cached ? 0 : completed);
@@ -827,7 +937,7 @@
         group.lastIds = new Set();
         group.newIds = new Set();
       }
-      for (const candidate of result.records) {
+      for (const candidate of records) {
         const id = String(candidate?.role_id ?? "");
         if (!id) continue;
         if (ordinaryRound) {
@@ -840,12 +950,12 @@
         newest.set(id, fetchedAt);
         candidates.set(id, candidate);
       }
-      const batch = { records: result.records, fetchedAt };
+      const batch = { records, fetchedAt };
       onPage?.(batch, completed, result.cached);
       if (extraBudget && ordinaryRound) {
         (rounds[ordinaryRound] ??= []).push(batch);
         if (!group.hasNext) group.endRound = ordinaryRound;
-        if (page === 1 && group.plan.factor) group.sample = result.records;
+        if (page === 1 && group.plan.factor) group.sample = records;
       }
       return batch;
     }
@@ -1296,6 +1406,7 @@
     SEARCH_PAGE_SIZE,
     EXTRA_PAGES_PER_DEPTH,
     MAX_SEARCH_DEPTH,
+    clampMinWinRaceCount,
     qualityPageLimit,
     sortScores,
     flattenFactorResponse,

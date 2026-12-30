@@ -39,6 +39,33 @@ test('ordinary search offers exactly five presets and migrates legacy depths to 
   }
 });
 
+test('minimum wins survives preference reload and stays independent of quality and ordinary depth', async () => {
+  const state = { selected: new Map() };
+  const controls = depthControls(state);
+  const ranking = require('../ranking.js');
+  const stored = { depth: 4, highQuality: true };
+  const start = source.indexOf('async function loadPreferences(');
+  const load = vm.runInNewContext(source.slice(start, source.indexOf('\n  }', start) + 4) + '\nloadPreferences', {
+    state, ranking, clampDepth: controls.clampDepth, STORAGE_KEY: 'prefs', SESSION_GET: 'session',
+    chrome: {
+      storage: { local: { get: async () => ({ prefs: stored }) } },
+      runtime: { sendMessage: async () => ({ ok: true, value: { minWinRaceCount: 30 } }) }
+    }
+  });
+  assert.match(source, /<input id="min-wins" type="number"[^>]*min="0" step="1" placeholder="不限"/);
+  const valid = [0, 1, 12, 15, 20, 23, 25, 30, 37, 99, '25', ' 023 ', ''];
+  const invalid = [undefined, null, 'invalid', -1, 25.5, [25], true, '1e2', '0x17', Infinity, Number.MAX_SAFE_INTEGER + 1];
+  for (const value of [...valid, ...invalid]) {
+    stored.minWinRaceCount = value;
+    await load();
+    const wins = valid.includes(value) ? Number(value) : 0;
+    assert.equal(controls.preferenceDocument().minWinRaceCount, wins);
+    assert.equal(controls.persistentPreferenceDocument().minWinRaceCount, wins);
+    assert.equal(controls.effectiveDepth(), 15);
+    assert.equal(controls.persistentPreferenceDocument().depth, 4);
+  }
+});
+
 test('quality forces 15 pages without overwriting the ordinary preset or adding more actions', () => {
   const state = { depth: 4, highQuality: true, colorOrder: [], selectedRoleIds: new Set(), selected: new Map() };
   const api = depthControls(state);

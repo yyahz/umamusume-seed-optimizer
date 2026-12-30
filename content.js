@@ -84,6 +84,7 @@
     recognitionNotice: null,
     importUndo: null,
     depth: 2,
+    minWinRaceCount: 0,
     highQuality: false,
     filterFull: true,
     catalogStatus: "",
@@ -202,6 +203,7 @@
       cardIds: [...state.selectedRoleIds],
       desiredFactors: [...state.selected.values()].map((item) => ({ ...item })),
       depth: effectiveDepth(),
+      minWinRaceCount: state.minWinRaceCount,
       highQuality: state.highQuality,
       filterFull: state.filterFull
     };
@@ -211,6 +213,7 @@
     return {
       colorOrder: [...state.colorOrder],
       depth: state.depth,
+      minWinRaceCount: state.minWinRaceCount,
       highQuality: state.highQuality,
       filterFull: state.filterFull
     };
@@ -223,11 +226,15 @@
     };
   }
 
-  function savePreferences() {
-    if (state.resultContext) updateActionBar();
+  function savePersistentPreferences() {
     void chrome.storage.local
       .set({ [STORAGE_KEY]: persistentPreferenceDocument() })
       .catch(() => {});
+  }
+
+  function savePreferences() {
+    if (state.resultContext) updateActionBar();
+    savePersistentPreferences();
     void chrome.runtime
       .sendMessage({ type: SESSION_SET, value: sessionPreferenceDocument() })
       .catch(() => {});
@@ -248,6 +255,7 @@
         .map(String)
     );
     state.depth = clampDepth(stored.depth);
+    state.minWinRaceCount = ranking.clampMinWinRaceCount(stored.minWinRaceCount);
     state.highQuality = stored.highQuality === true;
     state.filterFull = stored.filterFull !== false;
     for (const factor of Array.isArray(session.desiredFactors) ? session.desiredFactors : []) {
@@ -451,8 +459,12 @@
       @media(forced-colors:active) { .selected-card select { appearance:auto; background-image:none; padding:0; } }
       .factor-option,.role-option,.tier-select,.star-select { touch-action:manipulation; }
       .settings { display:flex; align-items:center; justify-content:space-between; gap:10px; }
-      .scope-page,.toggle { display:flex; align-items:center; gap:6px; min-height:36px; white-space:nowrap; color:var(--ink); font-size:13px; font-weight:600; }
-      .select { min-height:36px; border:1px solid #d4dcee; border-radius:9px; padding:0 8px; color:var(--ink); background:#fff; cursor:pointer; }
+      .scope-select,.toggle { display:flex; align-items:center; gap:6px; min-height:36px; white-space:nowrap; color:var(--ink); font-size:13px; font-weight:600; }
+      .scope-select :is(select,input) { width:78px; min-width:0; }
+      .select,#min-wins { min-height:36px; border:1px solid #d4dcee; border-radius:9px; padding:0 8px; color:var(--ink); background:#fff; }
+      .select { cursor:pointer; }
+      #min-wins::placeholder { color:var(--muted); }
+      #min-wins:invalid { border-color:var(--danger); }
       .toggle,.toggle input { cursor:pointer; }
       .toggle input { width:17px; height:17px; margin:0; accent-color:var(--brand); }
       #quality-help { margin-top:6px; }
@@ -634,6 +646,8 @@
   .tier-caption{flex-direction:column;gap:2px;font-size:13px}
   .recognition-preview{flex-wrap:wrap}
   .recognition-preview-list{flex-basis:100%}
+  .settings{display:grid;grid-template-columns:1fr 1fr;gap:4px 12px}
+  .scope-select{justify-content:space-between}
 }
 @container optimizer-panel (max-width:530px){
   .priority-suffix{display:none}
@@ -642,9 +656,6 @@
   .rank-number{width:18px;font-size:12px}
   .picked-heading{gap:5px 7px;font-size:12px}
   .picked-heading b{font-size:14px}
-  .settings{display:grid;grid-template-columns:1fr 1fr;gap:3px 10px}
-  .scope-page{grid-column:1/-1;justify-content:space-between}
-  .scope-page select{min-width:92px}
 }
 @container optimizer-panel (max-width:485px){
   .selected-card{grid-template-columns:repeat(3,minmax(0,1fr)) auto}
@@ -658,12 +669,15 @@
   .section-head h2{gap:6px;font-size:15px}
   .sort-note,.selected-role-summary{font-size:11px}
 }
+@container optimizer-panel (max-width:400px){
+  .scope-select{grid-column:1/-1}
+}
 @container optimizer-panel (max-width:360px){
   .race-mark{display:none}
   .role-option{grid-template-columns:34px minmax(0,1fr);gap:4px}
   .role-image{width:34px;height:34px}.role-option-name{font-size:12px}
   .role-costume{font-size:10.5px}
-  .scope-page,.toggle{gap:4px;font-size:12px}
+  .scope-select,.toggle{gap:4px;font-size:12px}
   .selected-card{gap:4px;padding-inline:5px}
   .subtype-tab{font-size:13px}
   .picked-heading span{order:1;width:100%}
@@ -1532,13 +1546,16 @@
         <div id="selected-factors">${renderSelectedFactors()}</div>
         <details class="rules" id="factor-rules" ${showRules ? "open" : ""}>
           <summary>星级与评分规则</summary>
-          <p class="helper">新因子默认家系 1★、本体 0★。星级均为最低门槛。本体 0★ 表示本体可以没有该因子。蓝、红因子须同时达到家系和本体门槛才能得分。四类因子均可设为“必需”，未达双门槛时不算合格。</p>
+          <p class="helper">新因子默认家系 1★、本体 0★。本体 0★ 表示本体可以没有该因子。四类因子均可设为“必需”，未达双门槛时不算合格。排序先比必需达标数，再比偏好分。</p>
+          <p class="helper">普通因子星级不足时仍可获得部分分数。达标后，绿因子优先本体携带，白因子优先覆盖更多同档目标。</p>
+          <p class="helper">全部白因子合计最多占 1.5 分，包含未选项。翘尾巴等 7 项泛用技能在这部分权重更高。目标较多时上限会降低。只选必需时，达标率不受影响。</p>
         </details>
       </section>
       <section class="section">
         <div class="section-head"><h2>搜索范围</h2></div>
         <div class="settings">
-          <label class="scope-page">每组候选页数<select class="select" id="depth" aria-describedby="quality-help" ${state.highQuality ? "disabled" : ""}>${renderDepthOptions(effectiveDepth())}</select></label>
+          <label class="scope-select">每组候选页数<select class="select" id="depth" aria-describedby="quality-help" ${state.highQuality ? "disabled" : ""}>${renderDepthOptions(effectiveDepth())}</select></label>
+          <label class="scope-select">最低胜场<input id="min-wins" type="number" inputmode="numeric" min="0" step="1" placeholder="不限" value="${state.minWinRaceCount || ""}" title="留空或填 0 表示不限"></label>
           <label class="toggle"><input id="high-quality" type="checkbox" aria-describedby="quality-help" ${state.highQuality ? "checked" : ""}>高质量搜索</label>
           <label class="toggle"><input id="filter-full" type="checkbox" ${state.filterFull ? "checked" : ""}>过滤关注人数已满</label>
         </div>
@@ -1548,14 +1565,16 @@
   }
 
   function updateActionBar() {
-    const stale = state.resultContext && state.resultContext.signature !== JSON.stringify(preferenceDocument());
+    const winError = shadow.getElementById("min-wins")?.validationMessage;
+    const stale = state.resultContext && (winError || state.resultContext.signature !== JSON.stringify(preferenceDocument()));
     const notice = shadow.getElementById("results-stale");
     if (notice) notice.hidden = !stale;
-    elements.status.textContent = stale && state.statusKind !== "error"
-      ? "条件已变更，请重新搜索以更新结果。" : state.status;
-    elements.status.className = `status ${state.statusKind}`;
+    elements.status.textContent = winError || (stale && state.statusKind !== "error"
+      ? "条件已变更，请重新搜索以更新结果。" : state.status);
+    elements.status.className = `status ${winError ? "error" : state.statusKind}`;
     const remainingCooldown = cooldownSeconds();
     elements.searchButton.disabled = state.busy
+      || Boolean(winError)
       || state.loadingFactors
       || state.loadingRoles
       || !state.selected.size
@@ -1951,6 +1970,22 @@
     if (!state.recognition && input.value.trim()) updateGuideText(input.value);
   }
 
+  function bindMinWins(input) {
+    input.addEventListener("input", () => {
+      // A partially typed number such as "-" also has an empty value in Chromium.
+      const wins = input.validity.badInput ? null : ranking.clampMinWinRaceCount(input.value, null);
+      input.setCustomValidity(wins === null ? "最低胜场请填 0 或正整数，留空表示不限。" : "");
+      if (wins !== null && state.minWinRaceCount !== wins) {
+        state.minWinRaceCount = wins;
+        savePersistentPreferences();
+      }
+      updateActionBar();
+    });
+    input.addEventListener("blur", () => {
+      if (input.validity.valid) input.value = state.minWinRaceCount || "";
+    });
+  }
+
   function bindRenderedEvents() {
     shadow.getElementById("toggle-guide").addEventListener("click", () => {
       cancelRecognition();
@@ -2073,6 +2108,7 @@
       shadow.getElementById("quality-help").textContent = qualityHelp();
       savePreferences();
     });
+    bindMinWins(shadow.getElementById("min-wins"));
     shadow.getElementById("high-quality")?.addEventListener("change", (event) => {
       state.highQuality = event.target.checked;
       depth.disabled = state.highQuality;
@@ -2134,7 +2170,7 @@
   }
 
   async function searchCandidates() {
-    if (state.busy || !state.selected.size) return;
+    if (state.busy || !state.selected.size || shadow.getElementById("min-wins")?.validationMessage) return;
     if (!searchGuard) {
       state.statusKind = "error";
       state.status = "访问保护模块未加载，请重新加载扩展后刷新页面。";
@@ -2150,11 +2186,12 @@
     }
     const preferences = preferenceDocument();
     const signature = JSON.stringify(preferences);
+    const winScope = preferences.minWinRaceCount > 0 ? `至少 ${preferences.minWinRaceCount} 胜` : "";
     state.results = [];
     state.resultContext = null;
     state.resultTotal = 0;
     const context = {
-      signature, depth: preferences.depth, highQuality: preferences.highQuality,
+      signature, depth: preferences.depth, highQuality: preferences.highQuality, minWinRaceCount: preferences.minWinRaceCount,
       colorOrder: preferences.colorOrder, collapsedIds: new Set()
     };
     const controller = new AbortController();
@@ -2232,10 +2269,11 @@
           pageSize: ranking.SEARCH_PAGE_SIZE,
           filterFollowReachLimit: preferences.filterFull
         };
+        if (preferences.minWinRaceCount > 0) payload.minWinRaceCount = preferences.minWinRaceCount;
         const { value, cached, fetchedAt } = await searchGuard.request(payload, () => {
           const hits = scores.size ? ` · 命中 ${scores.size} 位` : "";
           const required = scores.values().next().value?.requiredRequestedCount ? ` · 必需全达标 ${eligibleCount} 位` : "";
-          state.status = `正在搜索“${plan.label}” · 第 ${step} 页（最多 ${budget} 页）${hits}${required}`;
+          state.status = `正在搜索“${plan.label}” · 第 ${step} 页（最多 ${budget} 页）${winScope ? " · " + winScope : ""}${hits}${required}`;
           updateActionBar();
           return bridgeRequest("SEARCH_PAGE", payload, controller.signal);
         }, controller.signal);
@@ -2273,6 +2311,7 @@
       } else if (!partial) {
         state.statusKind = scores.size ? "success" : "neutral";
         const summary = [`命中 ${scores.size} 位候选`, `${preferences.highQuality ? "高质量" : "普通"} · 每组 ${preferences.depth} 页`];
+        if (winScope) summary.push(winScope);
         if (state.results[0]?.requiredRequestedCount) {
           summary.push(`必需全部达标 ${eligibleCount} 位`);
         }
@@ -2283,6 +2322,7 @@
         if (discovery.extraPages) summary.push(`高质量搜索加查 ${discovery.extraPages} 页，新增 ${discovery.qualityAdded} 位候选`);
         if (cacheHits) summary.push(`复用 ${cacheHits} 页缓存后重新评分`);
         state.status = scores.size ? summary.join(" · ")
+          : winScope ? `未找到${winScope}且命中所选因子的候选，可降低最低胜场或调整因子。`
           : "本次候选中没有命中所选因子，请调整条件或增加搜索页数。";
       }
       showResults();

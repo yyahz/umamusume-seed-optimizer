@@ -70,7 +70,8 @@ test("result cards distinguish ordinary scores, required coverage and both missi
   };
   const mixed = render(speed, mud);
   assert.match(mixed, /必需达标 1\/1/);
-  assert.match(mixed, /score-value">0\.0<\/div><div class="score-label">偏好分/);
+  assert.match(mixed, /score-value">41\.1<\/div><div class="score-label">偏好分/);
+  assert.match(mixed, /总达标 1\/2/);
   assert.match(mixed, /速度 7★\(本体2\)<strong>家系差2★ · 本体差1★/);
   assert.match(mixed, /class="required-tag">必需<\/b><span class="required-name">泥地 1★/);
   assert.ok(mixed.indexOf("泥地") < mixed.indexOf("速度"));
